@@ -30,6 +30,7 @@ class TaskRouteOptions:
     system_prompt_mode: str | None = None
     tools: tuple[str, ...] | None = None
     skills: tuple[str, ...] | None = None
+    max_iterations: int | None = None
     profile_set: bool = False
     model_set: bool = False
     provider_set: bool = False
@@ -52,6 +53,11 @@ class TaskRouteOptions:
     def parse(cls, task: Mapping[str, Any], index: int) -> tuple[TaskRouteOptions | None, str | None]:
         values = {}
         explicit_fields = set()
+        if "max_iterations" in task:
+            budget = task["max_iterations"]
+            if type(budget) is not int or budget < 1:
+                return None, f"Task {index}: 'max_iterations' must be a positive integer."
+            values["max_iterations"] = budget
         for name in _TASK_INPUT_FIELDS:
             if name not in task:
                 continue
@@ -81,6 +87,7 @@ class TaskRouteOptions:
             profile=values.get("profile"), model=values.get("model"), provider=values.get("provider"),
             reasoning_effort=values.get("reasoning_effort"), system_prompt=values.get("system_prompt"),
             system_prompt_mode=values.get("system_prompt_mode"), tools=values.get("tools"), skills=values.get("skills"),
+            max_iterations=values.get("max_iterations"),
             profile_set="profile" in values, model_set="model" in values, provider_set="provider" in values,
             reasoning_effort_set="reasoning_effort" in values, system_prompt_set="system_prompt" in values,
             system_prompt_mode_set="system_prompt_mode" in explicit_fields, tools_set="tools" in explicit_fields,

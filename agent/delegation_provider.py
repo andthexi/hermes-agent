@@ -43,7 +43,7 @@ from agent.provider_base import ProviderBase
 #: core-owned. A backend may repeat only the exact core schema; raw route credentials and endpoint
 #: fields never become model-facing provider parameters.
 CORE_TASK_OPTION_FIELDS = frozenset({
-    "profile", "model", "provider", "reasoning_effort", "system_prompt", "system_prompt_mode", "tools", "skills",
+    "profile", "model", "provider", "reasoning_effort", "system_prompt", "system_prompt_mode", "tools", "skills", "max_iterations",
 })
 
 #: Per-task property names core owns. The core launch options above are handled separately so exact
@@ -51,7 +51,7 @@ CORE_TASK_OPTION_FIELDS = frozenset({
 RESERVED_TASK_PARAMETERS = frozenset({
     "goal", "context", "index", "output_schema", "images", "group", "role", "toolsets",
     "acp_command", "acp_args", "provider", "model", "base_url", "api_key", "api_mode",
-    "profile", "reasoning_effort", "system_prompt", "system_prompt_mode", "tools", "skills",
+    "profile", "reasoning_effort", "system_prompt", "system_prompt_mode", "tools", "skills", "max_iterations",
 })
 
 #: Keys a route may carry; anything else in a provider's answer is ignored.

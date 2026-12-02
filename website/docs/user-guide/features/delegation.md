@@ -318,6 +318,7 @@ These options belong inside each object in `tasks[]`, not at the top level of `d
 | `system_prompt_mode` | `replace` or `append`; supplying `system_prompt` defaults to `replace`. |
 | `tools` | Select exact tool names, not toolsets. Omitted inherits the existing child grant; `[]` selects no tools. |
 | `skills` | Preload exact skill IDs from the child profile before execution. |
+| `max_iterations` | Positive integer iteration budget for this child; omitted uses `delegation.max_iterations`. |
 
 Routing rules:
 
@@ -440,7 +441,19 @@ With inherited tools, both roles retain `execute_code` (programmatic tool callin
 
 ## Max Iterations
 
-Each subagent has an iteration limit (default: 250) that controls how many tool-calling turns it can take. The limit is set globally in `config.yaml` and applies to every child; it is not a per-call parameter of `delegate_task`:
+Each subagent has its own iteration budget (default: 250). `delegation.max_iterations` supplies the default; an optional positive integer `max_iterations` inside an individual `tasks[]` entry overrides it for that child. Siblings may have different budgets, including values above the configured default. The parent and saved configuration are unchanged.
+
+```python
+delegate_task(tasks=[
+    {"goal": "Inspect the API surface", "max_iterations": 20},
+    {"goal": "Review the concurrency implementation", "max_iterations": 120},
+    {"goal": "Check the documentation"},  # uses delegation.max_iterations
+])
+```
+
+Zero, negative, fractional, boolean, string and `null` values refuse only the affected task before it starts; valid siblings can still run. Omit the field to use the configured default. The legacy top-level `max_iterations` argument is not a model-facing parameter and does not override a child budget. An explicitly selected child budget is retained by `action="continue"`, including after a restart; children launched without it keep the current configured default on continuation.
+
+The existing iteration accounting and wrap-up behavior remain unchanged: this is not a wall-clock timeout, token limit, or tool-call count. Set the shared default in `config.yaml`:
 
 ```yaml
 # In ~/.hermes/config.yaml

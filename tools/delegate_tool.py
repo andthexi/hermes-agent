@@ -561,7 +561,7 @@ def _build_children(
             _child_context = append_output_contract(_child_context, _task_schema)
         try:
             child = _build_child_preserving_parent_tools(
-                task_index=i, goal=t["goal"], context=_child_context, max_iterations=max_iterations,
+                task_index=i, goal=t["goal"], context=_child_context, max_iterations=t.get("max_iterations", max_iterations),
                 task_count=len(task_list), parent_agent=parent_agent, role=_normalize_role(t.get("role") or top_role),
                 **_route_overrides(route),
                 # A spawn always inherits the parent's toolsets; a continued child keeps its own.
@@ -574,8 +574,11 @@ def _build_children(
                 _close_child(built, "Failed to close child after a refused sibling")
             return [], str(exc)
         pin_child_service_tier(child, route.creds)
-        if isinstance(getattr(child, "_delegate_resume", None), dict):
-            child._delegate_resume["route"] = route
+        resume = getattr(child, "_delegate_resume", None)
+        if isinstance(resume, dict):
+            resume["route"] = route
+            if "max_iterations" in t:
+                resume["max_iterations"] = t["max_iterations"]
         if _task_schema is not None:
             with _quiet("Could not attach output schema to child %d", i):
                 child._delegate_output_schema = _task_schema
@@ -940,6 +943,7 @@ DELEGATE_TASK_SCHEMA = {
                             "files do NOT belong here — put paths in 'context' instead.",
                             items={"type": "string"},
                         ),
+                        "max_iterations": _p("integer", "Maximum iterations for this child; positive integer. Omitted uses delegation.max_iterations.", minimum=1),
                         "profile": _p("string", "Run this task using the selected Hermes profile's saved route and credentials."),
                         "model": _p("string", "Exact model ID or configured alias for this task; pins routing and disables model fallback."),
                         "provider": _p("string", "Provider identity for this task; uses the selected baseline profile's saved default model if model is omitted."),

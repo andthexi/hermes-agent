@@ -41,6 +41,11 @@
               },
               "type": "array"
             },
+            "max_iterations": {
+              "description": "Maximum iterations for this child; positive integer. Omitted uses delegation.max_iterations.",
+              "minimum": 1,
+              "type": "integer"
+            },
             "model": {
               "description": "Exact model ID or configured alias for this task; pins routing and disables model fallback.",
               "type": "string"
