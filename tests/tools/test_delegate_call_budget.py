@@ -10,7 +10,7 @@ from run_agent import AIAgent
 from tests.fakes.fake_llm_provider import MODEL_ID, FakeLLMServer, Text, ToolCall, write_hermes_home
 from tests.fixtures.storage_read import session_row
 from tests.tools.test_delegate_continue import _completion
-from tools.delegate_tool_sessions import stored_child_session
+from agent.subagents.sessions import stored_child_session
 from tools.registry import registry
 
 

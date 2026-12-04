@@ -26,7 +26,8 @@ import { useSearchParams } from "react-router";
 
 import { ChatWorkspacePicker } from "@/components/ChatWorkspacePicker";
 import { useI18n } from "@/i18n";
-import { api, type SessionInfo } from "@/lib/api";
+import { api } from "@/lib/api";
+import type { SessionInfo } from "@/lib/api-sessions";
 import { SessionTree, SessionTreeToggle, type SessionTreeNodeProps } from "@/components/SessionTree";
 import { cn, timeAgo } from "@/lib/utils";
 

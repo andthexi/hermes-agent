@@ -1,7 +1,8 @@
 import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { Fragment, type ReactNode, useCallback, useRef, useState } from "react";
 
-import { api, type SessionInfo } from "@/lib/api";
+import { api } from "@/lib/api";
+import type { SessionInfo } from "@/lib/api-sessions";
 import { cn } from "@/lib/utils";
 
 export interface SessionTreeNodeProps {

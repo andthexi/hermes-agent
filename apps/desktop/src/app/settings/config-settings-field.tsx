@@ -1,0 +1,166 @@
+import type { Dispatch, SetStateAction } from 'react'
+
+import type { ProfileScope } from '@/hermes'
+import type { ConfigFieldSchema } from '@/types/config-field-schema'
+import type { HermesConfigRecord } from '@/types/hermes'
+
+import { ConfigField } from './config-field'
+import { DelegationRouteRow } from './delegation-route-row'
+import { SubagentModelGate } from './delegation/subagent-model-gate'
+import { configFieldValue, enumOptionsFor, getNested, isExternalMemoryProvider, setConfigField, setNested } from './helpers'
+import { MemoryConnect } from './memory/connect'
+import { ProviderConfigPanel } from './memory/provider-config-panel'
+
+const VOICE_MODE_LABELS = { chained: 'Chained', 'gpt-live': 'GPT-Live' }
+
+type AgentConfigRows = Record<string, readonly [string, string]>
+type ConfigFieldEntry = [string, ConfigFieldSchema]
+type RawConfigStatus = 'error' | 'loading' | 'ready'
+
+interface ConfigSettingsFieldProps {
+  entry: ConfigFieldEntry
+  config: HermesConfigRecord
+  compactAgent: boolean
+  voiceModeDescription: string
+  agentRows: AgentConfigRows
+  scopeProfile: string | undefined
+  writeScope: ProfileScope | undefined
+  rawConfigStatus: RawConfigStatus
+  rawConfig: HermesConfigRecord | null
+  elevenLabsVoiceOptions: string[] | null
+  elevenLabsVoiceLabels: Record<string, string>
+  loadingLabel: string
+  failedLoadLabel: string
+  setRawConfig: Dispatch<SetStateAction<HermesConfigRecord | null>>
+  updateConfig: (next: HermesConfigRecord, paths?: Iterable<string>) => void
+}
+
+function descriptionOverride(
+  key: string, compactAgent: boolean, voiceModeDescription: string, agentRows: AgentConfigRows,
+): string | undefined {
+  if (!compactAgent) {
+    return undefined
+  }
+
+  if (key === 'voice.voice_chat_mode') {
+    return voiceModeDescription
+  }
+
+  return agentRows[key]?.[1]
+}
+
+function optionsFor(
+  key: string, config: HermesConfigRecord, voiceOptions: string[] | null,
+): string[] | undefined {
+  const value = getNested(config, key)
+
+  if (key === 'tts.elevenlabs.voice_id') {
+    return enumOptionsFor(key, value, config, voiceOptions ?? undefined)
+  }
+
+  return enumOptionsFor(key, value, config)
+}
+
+function labelsFor(
+  key: string, compactAgent: boolean, voiceLabels: Record<string, string>,
+): Record<string, string> | undefined {
+  if (key === 'tts.elevenlabs.voice_id') {
+    return voiceLabels
+  }
+
+  if (compactAgent && key === 'voice.voice_chat_mode') {
+    return VOICE_MODE_LABELS
+  }
+
+  return undefined
+}
+
+function placeholderFor(
+  isPluginList: boolean, status: RawConfigStatus, loadingLabel: string, failedLoadLabel: string,
+): string | undefined {
+  if (!isPluginList || status === 'ready') {
+    return undefined
+  }
+
+  return status === 'loading' ? loadingLabel : failedLoadLabel
+}
+
+function valueFor(
+  key: string, config: HermesConfigRecord, rawConfig: HermesConfigRecord | null, isPluginList: boolean,
+): unknown {
+  if (isPluginList) {
+    return rawConfig ? getNested(rawConfig, key) : undefined
+  }
+
+  return configFieldValue(config, key)
+}
+
+export function ConfigSettingsField({
+  entry,
+  config,
+  compactAgent,
+  voiceModeDescription,
+  agentRows,
+  scopeProfile,
+  writeScope,
+  rawConfigStatus,
+  rawConfig,
+  elevenLabsVoiceOptions,
+  elevenLabsVoiceLabels,
+  loadingLabel,
+  failedLoadLabel,
+  setRawConfig,
+  updateConfig
+}: ConfigSettingsFieldProps) {
+  const [key, field] = entry
+  const selectedScope = writeScope ?? scopeProfile
+  const isPluginList = Boolean(field.plugin_default && field.type === 'list')
+  const isDisabled = isPluginList && rawConfigStatus !== 'ready'
+  const externalMemory = key === 'memory.provider' && isExternalMemoryProvider(getNested(config, key))
+
+  if (key === 'delegation.model') {
+    return (
+      <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`}>
+        <SubagentModelGate scope={selectedScope}>
+          <DelegationRouteRow config={config} onConfigChange={updateConfig} scope={selectedScope} />
+        </SubagentModelGate>
+      </div>
+    )
+  }
+
+  const onFieldChange = (value: unknown) => {
+    if (isDisabled) {
+      return
+    }
+
+    if (isPluginList) {
+      setRawConfig(previous => previous ? setNested(previous, key, value) : previous)
+    }
+
+    updateConfig(setConfigField(config, key, value), [key])
+  }
+
+  return (
+    <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`}>
+      <ConfigField
+        descriptionExtra={externalMemory
+          ? <MemoryConnect profile={scopeProfile} provider={String(getNested(config, key))} />
+          : undefined}
+        descriptionOverride={descriptionOverride(key, compactAgent, voiceModeDescription, agentRows)}
+        disabled={isDisabled}
+        enumOptions={optionsFor(key, config, elevenLabsVoiceOptions)}
+        labelOverride={compactAgent ? agentRows[key]?.[0] : undefined}
+        onChange={onFieldChange}
+        optionLabels={labelsFor(key, compactAgent, elevenLabsVoiceLabels)}
+        placeholder={placeholderFor(isPluginList, rawConfigStatus, loadingLabel, failedLoadLabel)}
+        schema={field}
+        schemaKey={key}
+        segmented={compactAgent && key === 'voice.voice_chat_mode'}
+        value={valueFor(key, config, rawConfig, isPluginList)}
+      />
+      {externalMemory
+        ? <ProviderConfigPanel key={String(getNested(config, key))} profile={scopeProfile} provider={String(getNested(config, key))} />
+        : null}
+    </div>
+  )
+}

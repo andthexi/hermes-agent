@@ -71,14 +71,27 @@ def _mixed_batch_results(tool_calls, accepted_names, refused_ids, agent, tool_gr
     )
 
 
+def _refused_by_exact_tool_grant(tool_name: str, permission_names, builtin_names: frozenset[str]) -> bool:
+    """Recognize literal built-in and bridge calls that are outside the exact grant."""
+    if permission_names is None:
+        return False
+    return (
+        tool_name in builtin_names and tool_name not in permission_names
+    ) or (
+        tool_name in {"tool_search", "tool_describe", "tool_call"}
+        and tool_name not in permission_names
+    )
+
+
 def _route_deferred_call(agent, tc) -> bool:
     """Rewrite a call to a deferred tool by its real name into the ``tool_call`` bridge call, so
     the executor's scope check, schema probe and hooks run on it as on a model-written one."""
-    from agent.tool_executor import _canonical_tool_name, _tool_search_scoped_names
+    from agent.tool_executor.names import _tool_search_scoped_names
+    from tools.context import canonical_tool_name
     from tools.tool_search_catalog import TOOL_CALL_NAME
 
     # A legacy alias (``process``) names a deferred tool too, and hints still spell it that way.
-    name = _canonical_tool_name(tc.function.name)
+    name = canonical_tool_name(tc.function.name)
     if TOOL_CALL_NAME not in agent.valid_tool_names or name not in _tool_search_scoped_names(agent):
         return False
     args = tc.function.arguments or "{}"
@@ -126,7 +139,7 @@ def validate_tool_calls(
     _mixed_invalid_batch = False
     tool_calls = assistant_message.tool_calls
     from agent.delegation_launch import exact_permission_names, tool_grant_refusal
-    from toolsets import BUILTIN_TOOL_NAMES
+    from tools.toolsets import BUILTIN_TOOL_NAMES
     permission_names = exact_permission_names(agent)
     accepted_names = (set(agent.valid_tool_names) | set(permission_names or ())
                       if permission_names is not None else agent.valid_tool_names)
@@ -154,11 +167,7 @@ def validate_tool_calls(
     repaired_ids = set()
     refused_ids = set()
     for tc in tool_calls:
-        if permission_names is not None and tc.function.name in BUILTIN_TOOL_NAMES and tc.function.name not in permission_names:
-            refused_ids.add(id(tc))
-            continue
-        if permission_names is not None and tc.function.name in {"tool_search", "tool_describe", "tool_call"} \
-                and tc.function.name not in permission_names:
+        if _refused_by_exact_tool_grant(tc.function.name, permission_names, BUILTIN_TOOL_NAMES):
             refused_ids.add(id(tc))
             continue
         if tc.function.name not in accepted_names:

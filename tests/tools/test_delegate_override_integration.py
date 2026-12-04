@@ -12,7 +12,7 @@ import hermes_yaml as yaml
 from run_agent import AIAgent
 from tests.fakes.fake_llm_provider import Error, FakeLLMServer, Text, write_hermes_home
 from tests.fakes.providers.gemini_native import HERMES_CONFIG, HERMES_ENV, MODEL_ID, GeminiFake, Text as GeminiText
-from tools.delegate_tool import delegate_task
+from agent.subagents.spawn import delegate_task
 
 
 def test_provider_only_uses_saved_profile_default_not_parent_switched_model(tmp_path, monkeypatch):
@@ -546,7 +546,7 @@ def test_missing_selected_profile_credential_refuses_before_inference_and_siblin
         )}
 
         from agent.secret_scope import get_secret
-        from tools.delegate_tool_routes import delegated_profile_scope
+        from agent.subagents.routes import delegated_profile_scope
         assert (missing_profile / ".env").read_text(encoding="utf-8") == ""
         assert __import__("os").environ["FIXTURE_PROFILE_API_KEY"] == "parent-only-key"
         with delegated_profile_scope(missing_profile):
@@ -766,113 +766,6 @@ def test_inconclusive_profile_catalog_runs_exact_pair_and_reports_warning(tmp_pa
         server.server_close()
         worker.join(timeout=5)
 
-
-
-def test_selected_profile_pool_isolated_through_real_child_lease_and_loopback(tmp_path, monkeypatch):
-    """Children on one shared gateway acquire and send only their selected profile pool key."""
-    from agent.credential_pool import CredentialPool, load_pool
-    from agent.secret_scope import get_secret
-    from hermes_constants import get_hermes_home
-    from tools.delegate_tool_routes import delegated_profile_scope, _profile_route
-
-    monkeypatch.delenv("HERMES_IGNORE_USER_CONFIG", raising=False)
-    os_home = tmp_path / "os-home"
-    launch = os_home / ".hermes"
-    profile_a, profile_b = launch / "profiles" / "worker-a", launch / "profiles" / "worker-b"
-    provider = "fixture-gateway"
-    pool_keys = {"launch": "fixture-launch-pool", "worker-a": "fixture-profile-a-pool",
-                 "worker-b": "fixture-profile-b-pool"}
-    fixed_keys = {"launch": "fixture-launch-fixed", "worker-a": "fixture-a-fixed",
-                  "worker-b": "fixture-b-fixed"}
-    scopes = {"launch": "fixture-launch-scope", "worker-a": "fixture-a-scope",
-              "worker-b": "fixture-b-scope"}
-
-    profiles = ((launch, "launch", "launch-model"), (profile_a, "worker-a", "fake-model"),
-                (profile_b, "worker-b", "fake-model"))
-    with FakeLLMServer(lambda req: Text(f"completed {req['body']['model']}"),
-                       api_key=tuple(pool_keys.values()) + tuple(fixed_keys.values()), record_get=True) as server:
-        for home, name, model in profiles:
-            home.mkdir(parents=True, exist_ok=True)
-            (home / "config.yaml").write_text(yaml.safe_dump({
-                "model": {"provider": provider, "default": model},
-                "providers": {provider: {"api": server.base_url, "key_env": "FIXTURE_GATEWAY_KEY"}},
-                "agent": {"api_max_retries": 1},
-            }), encoding="utf-8")
-            (home / ".env").write_text(f"FIXTURE_GATEWAY_KEY={fixed_keys[name]}\nFIXTURE_SCOPE={scopes[name]}\n", encoding="utf-8")
-            row = {"id": name, "label": name, "auth_type": "api_key", "priority": 0,
-                   "source": "manual", "access_token": pool_keys[name], "base_url": server.base_url}
-            (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {provider: [row]}}),
-                                            encoding="utf-8")
-        monkeypatch.setenv("HOME", str(tmp_path / "os-home-anchor"))
-        monkeypatch.setenv("HERMES_HOME", str(launch))
-        monkeypatch.setenv("FIXTURE_GATEWAY_KEY", fixed_keys["launch"])
-        monkeypatch.setenv("FIXTURE_SCOPE", scopes["launch"])
-
-        with delegated_profile_scope(launch):
-            parent_route = _profile_route(launch)
-            assert [entry.access_token for entry in load_pool(provider).entries()] == [pool_keys["launch"]]
-            parent = AIAgent(provider=parent_route.creds["provider"], requested_provider=provider,
-                             model=parent_route.creds["model"], base_url=parent_route.creds["base_url"],
-                             api_key=parent_route.creds["api_key"], api_mode=parent_route.creds["api_mode"],
-                             credential_pool=load_pool(provider),
-                             enabled_toolsets=["file"], quiet_mode=True, skip_context_files=True, skip_memory=True,
-                             save_trajectories=False)
-        assert [entry.access_token for entry in parent._credential_pool.entries()] == [pool_keys["launch"]]
-        protected = {path: path.read_bytes() for home in (launch, profile_a, profile_b)
-                     for path in (home / "config.yaml", home / ".env", home / "auth.json")}
-
-        leases = []
-        acquire = CredentialPool.acquire_lease
-        def observe_acquire(pool, credential_id=None):
-            lease_id = acquire(pool, credential_id)
-            if lease_id:
-                entry = next(row for row in pool.entries() if row.id == lease_id)
-                leases.append((str(get_hermes_home()), pool.provider, entry.access_token, get_secret("FIXTURE_SCOPE")))
-            return lease_id
-        monkeypatch.setattr(CredentialPool, "acquire_lease", observe_acquire)
-        try:
-            result = json.loads(delegate_task(tasks=[
-                {"goal": "Identify the worker-a pool acquisition", "profile": "worker-a"},
-                {"goal": "Identify the worker-b pool acquisition", "profile": "worker-b"},
-            ], parent_agent=parent))
-        finally:
-            parent.close()
-
-        assert "results" in result, result
-        entries = {entry["task_index"]: entry for entry in result["results"]}
-        assert {i: entry["status"] for i, entry in entries.items()} == {0: "completed", 1: "completed"}, entries
-        assert [entry["summary"] for entry in entries.values()] == ["completed fake-model", "completed fake-model"]
-        lease_scopes = {
-            home: {(token, scope) for seen_home, _provider, token, scope in leases if seen_home == home}
-            for home in (str(profile_a), str(profile_b))
-        }
-        assert lease_scopes == {
-            str(profile_a): {(pool_keys["worker-a"], scopes["worker-a"])},
-            str(profile_b): {(pool_keys["worker-b"], scopes["worker-b"])},
-        }
-        assert all(_provider == provider for _home, _provider, _token, _scope in leases)
-        main_requests = [req for req in server.requests if req["kind"] == "main"]
-        requests_by_profile = {
-            name: [req for req in main_requests if goal in json.dumps(req["body"]["messages"])]
-            for name, goal in (("worker-a", "Identify the worker-a pool acquisition"),
-                               ("worker-b", "Identify the worker-b pool acquisition"))
-        }
-        assert {name: len(requests) for name, requests in requests_by_profile.items()} == {
-            "worker-a": 1, "worker-b": 1,
-        }
-        assert {name: requests[0]["auth"] for name, requests in requests_by_profile.items()} == {
-            "worker-a": f"Bearer {pool_keys['worker-a']}",
-            "worker-b": f"Bearer {pool_keys['worker-b']}",
-        }
-        assert {path: path.read_bytes() for path in protected} == protected
-        assert [entry.access_token for entry in load_pool(provider).entries()] == [pool_keys["launch"]]
-        selected = {}
-        for home in (profile_a, profile_b):
-            with delegated_profile_scope(home):
-                selected[str(home)] = [entry.access_token for entry in load_pool(provider).entries()]
-        assert selected == {str(profile_a): [pool_keys["worker-a"]], str(profile_b): [pool_keys["worker-b"]]}
-        assert get_hermes_home() == launch and get_secret("FIXTURE_SCOPE") == scopes["launch"]
-        assert all(secret not in json.dumps(result) for secret in (*pool_keys.values(), *fixed_keys.values()))
 
 
 def test_strict_child_reasoning_effort_is_not_dropped_after_real_provider_400(tmp_path, monkeypatch):
@@ -1311,7 +1204,7 @@ def _wait_for_completion(delegation_id: str, timeout: float = 10.0):
     """Read one real async completion and restore unrelated queued events."""
     import queue
     import time
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     completion_queue = process_registry.completion_queue
     deadline = time.monotonic() + timeout
@@ -1355,10 +1248,10 @@ def test_combined_joined_overrides_pin_wire_prompt_grant_and_transcript_owner(tm
         db = SessionDB(db_path=get_hermes_home() / "state.db")
         parent = _combined_parent(home, server.base_url, db, session_id="combined-joined-parent",
                                   parent_key="parent-config-secret")
-        from tools.delegate_tool import oneshot_delegate_function
+        from tools.delegate_task_tool import oneshot_delegate_function
         # The joined variant is the session's actual pinned tool schema; it remains joined even
         # when an explicit background request is passed to the public Python entry point.
-        from tools.delegate_tool import DELEGATE_TASK_SCHEMA
+        from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA
         parent.tools = [{"type": "function", "function": oneshot_delegate_function({
             **DELEGATE_TASK_SCHEMA,
             "description": "Parallel children are joined and their results return in this tool call.\n\n",
@@ -1520,8 +1413,8 @@ def _prepare_combined_background(home, endpoint, db, monkeypatch, *, session_ids
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.delenv("HERMES_IGNORE_USER_CONFIG", raising=False)
     parents = []
-    from tools.delegate_tool import DELEGATE_TASK_SCHEMA, oneshot_delegate_function
-    from tools.delegate_tool import delegate_task as public_delegate
+    from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA, oneshot_delegate_function
+    from agent.subagents.spawn import delegate_task as public_delegate
     for session_id in session_ids:
         parent = _combined_parent(home, endpoint, db, session_id=session_id,
                                   parent_key="parent-loopback-secret")
@@ -1641,11 +1534,11 @@ def test_combined_background_session_cancel_stops_owned_batch_not_foreign_owner(
             ], background=True, parent_agent=foreign_parent))
             assert owned.get("status") == foreign.get("status") == "dispatched", (owned, foreign)
             assert all(event.wait(timeout=10) for event in entered.values())
-            from tools.async_delegation import interrupt_for_session
+            from agent.subagents.background import interrupt_for_session
             assert interrupt_for_session(parent_session_id=owned_parent.session_id) == 1
             # Keep the owner-cancelled children at the real barrier until their interrupt is observed;
             # the foreign child remains free to continue independently.
-            from tools.delegate_tool_registry import _active_subagents
+            from agent.subagents.registry import _active_subagents
             assert all(_active_subagents[sid]["agent"]._interrupt_requested for sid in owned["subagent_ids"])
             assert foreign["subagent_ids"][0] in _active_subagents
             assert not _active_subagents[foreign["subagent_ids"][0]]["agent"]._interrupt_requested
@@ -1690,7 +1583,7 @@ def test_combined_background_steer_and_completion_keep_route_metadata_and_owners
             home, server.base_url, db, monkeypatch, session_ids=("combined-background-parent",),
         )
         parent, = parents
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
         local_completions = queue.Queue()
         monkeypatch.setattr(process_registry, "completion_queue", local_completions)
         unrelated_event = {"type": "async_delegation", "delegation_id": "unrelated-completion"}
@@ -1791,7 +1684,7 @@ def test_combined_background_steer_and_completion_keep_route_metadata_and_owners
             assert all(secret not in json.dumps((event, durable_event, durable_result, requests))
                        for secret in ("combined-profile-key", "parent-loopback-secret"))
             assert {path: path.read_bytes() for path in protected} == protected
-            assert wait_until(lambda: child_id not in __import__("tools.delegate_tool_registry", fromlist=["_active_subagents"])._active_subagents,
+            assert wait_until(lambda: child_id not in __import__("agent.subagents.registry", fromlist=["_active_subagents"])._active_subagents,
                               timeout=5)
         finally:
             release_tool.set()

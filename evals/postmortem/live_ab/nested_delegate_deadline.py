@@ -18,7 +18,7 @@ cfg = yaml.safe_load(open(f"{real_home}/config.yaml", encoding="utf-8")) or {}
 cfg.setdefault("timeouts", {}).setdefault("tools", {})["sequential_call"] = 40
 cfg.setdefault("delegation", {})["orchestrator_enabled"] = True
 yaml.safe_dump(cfg, open(f"{home}/config.yaml", "w", encoding="utf-8"))
-import agent.tool_executor as te
+import agent.tool_executor.execution as te
 assert te.__file__.startswith(root)
 from agent.deadline import resolve_timeout
 print("effective sequential deadline:", resolve_timeout("tools.sequential_call", default=te._resolve_concurrent_tool_timeout()))
@@ -30,7 +30,7 @@ sid = f"dl_{arm}_{int(time.time())}"
 ag = AIAgent(model=MODEL, provider="nous", base_url=rt.get("base_url"), api_key=rt.get("api_key"), api_mode=rt.get("api_mode"),
              session_id=sid, quiet_mode=True, enabled_toolsets=["terminal", "delegation"], platform="cli", max_iterations=8,
              skip_context_files=True, skip_memory=True)
-# Make this agent a depth-1 orchestrator exactly as delegate_tool_child_run does for a real nested orchestrator:
+# Make this agent a depth-1 orchestrator exactly as agent/subagents/child_run.py does for a real nested orchestrator:
 # at depth>0 delegate_task runs synchronously inside the tool call, which is the path under the deadline.
 ag._delegate_depth = 1
 ag._delegate_role = "orchestrator"

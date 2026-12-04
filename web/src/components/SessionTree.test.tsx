@@ -16,7 +16,7 @@ vi.mock("@/lib/utils", () => ({
 }));
 
 import { SessionTree } from "@/components/SessionTree";
-import type { SessionInfo } from "@/lib/api";
+import type { SessionInfo } from "@/lib/api-sessions";
 
 const makeSession = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo => ({
   id,

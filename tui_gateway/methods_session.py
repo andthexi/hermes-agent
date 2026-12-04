@@ -7,6 +7,7 @@ server.py the same way (tests monkeypatching ``server.X`` still intercept)."""
 import contextlib
 
 from .method_ctx import HandlerRegistry, bind_module
+from .session_resume import follow_resume_tip as _follow_resume_tip
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -415,7 +416,7 @@ def _session_list_by_title(rid, persistence, title_lookup: str) -> dict:
     lineages resolve to the live tip (``resolved_id``)."""
     row = _row_of(persistence.sessions.get_by_title(title_lookup))
     if row and row.get("archived"):
-        from tools.bot_mode_probe import BOT_CHAT_TITLE
+        from bots.roster_probe import BOT_CHAT_TITLE
         # A Bot Chat archived by the ws-orphan reaper / agent_close is an accident (the desktop would mint
         # replacements forever): resurrect recoverable reasons only. Re-fetch by ID — title is not UNIQUE.
         if title_lookup == BOT_CHAT_TITLE and _unarchive_recoverable(persistence, row["id"]):
@@ -722,24 +723,6 @@ def _resume_locate(ctx: _Resume) -> dict | None:
     return None if ctx.found else _err(ctx.rid, 4007, "session not found")
 
 
-def _resume_follow_tip(ctx: _Resume) -> None:
-    """Rebind a rotated-out parent id to its compression tip (resuming the original reloads the parent
-    transcript and loses the post-compression reply). Skipped for lazy watch windows (exact child); Bot Chat
-    follows proven compression edges only."""
-    if not ctx.found or ctx.lazy or ctx.exact:
-        return
-    tip = ctx.target
-    with contextlib.suppress(Exception):
-        from tools.bot_mode_probe import BOT_CHAT_TITLE
-        if (ctx.found.get("title") or "").strip() == BOT_CHAT_TITLE:
-            tip = ctx.persistence.lineage.tip(ctx.target) or ctx.target
-        else:
-            tip = ctx.persistence.lineage.resolve_resume_target(ctx.target)
-    if tip and tip != ctx.target:
-        ctx.target = tip
-        ctx.found = _row_of(ctx.persistence.sessions.get(tip)) or ctx.found
-
-
 def _resume_guard(ctx: _Resume) -> dict | None:
     """Refuse a runaway transcript before any history read (sessions.max_resume_messages). Deferred /
     omit_messages / lazy paths load the TIP segment only and are guarded tip-only (a lineage count rejected
@@ -958,7 +941,7 @@ def _(rid, params: dict) -> dict:
             return _db_unavailable_error(rid, code=5000)
         if (resp := _resume_locate(ctx)) is not None:
             return resp
-        _resume_follow_tip(ctx)
+        _follow_resume_tip(ctx, _row_of)
         if (resp := _resume_guard(ctx)) is not None:
             return resp
         ctx.profile_resume_cwd = (_resumable_stored_cwd(_str_param(ctx.found, "cwd"), ctx.profile_home)
@@ -968,7 +951,7 @@ def _(rid, params: dict) -> dict:
         if live is not None:
             return _resume_reuse_live(ctx, *live)
         from persistence.conversation.sessions import session_yolo_enabled
-        from tools.approval_yolo import restore_session_yolo  # a fresh backend starts with an empty set
+        from approval.yolo import restore_session_yolo  # a fresh backend starts with an empty set
         restore_session_yolo(ctx.target, session_yolo_enabled((ctx.found or {}).get("model_config")))
         if ctx.lazy:
             return _resume_lazy(ctx)
@@ -1861,12 +1844,10 @@ def _try_get_session(db, key: str) -> dict:
 
 @_session_method("session.status")
 def _(rid, params: dict, session: dict) -> dict:
-    from hermes_cli.status_report import build_status_fields, status_lines
+    from hermes_cli.status_report import build_status_fields, egress_status_lines, status_lines
     key = session.get("session_key") or params.get("session_id") or ""
     mirror = _metadata_mirror(session)
-    # Under turn isolation the compute host owns the live route: a stale in-process agent object
-    # must not outrank the host's mirrored model/provider. Before the first host frame fills the
-    # mirror, the in-process agent is still the only route we know (same order as _session_info).
+    # A compute host owns the live route (its mirror outranks a stale in-process agent; same order as _session_info).
     live_agent = session.get("agent")
     agent = None if session.get("_compute_host_active") else live_agent
     fields = build_status_fields(
@@ -1877,10 +1858,12 @@ def _(rid, params: dict, session: dict) -> dict:
         home=session.get("profile_home"),
     )
     project = _project_info_for_cwd(_display_session_cwd(session))
+    with _session_profile_runtime_scope(session):  # /status's egress section reads the session's own profile
+        egress = egress_status_lines()
     lines = [
         "Hermes TUI Status", "", *status_lines(fields, "session_id", "path"),
         *([f"Project: {project['name']}"] if project else []),
-        *status_lines(fields, "title", "model", "created", "last_activity", "tokens", "agent_running")]
+        *status_lines(fields, "title", "model", "created", "last_activity", "tokens", "agent_running"), *egress]
     return _ok(rid, {"output": "\n".join(lines)})
 
 
@@ -2074,7 +2057,7 @@ def _(rid, params: dict, session: dict) -> dict:
 # ── delegation / spawn trees ─────────────────────────────────────────
 @method("delegation.status")
 def _(rid, params: dict) -> dict:
-    from tools import delegate_tool as dt
+    from agent.subagents import spawn as dt
     return _ok(rid, {"active": dt.list_active_subagents(), "paused": dt.is_spawn_paused(),
                      "max_spawn_depth": dt._get_max_spawn_depth(),
                      "max_concurrent_children": dt._get_max_concurrent_children()})
@@ -2082,7 +2065,7 @@ def _(rid, params: dict) -> dict:
 
 @method("delegation.pause")
 def _(rid, params: dict) -> dict:
-    from tools.delegate_tool import set_spawn_paused
+    from agent.subagents.spawn import set_spawn_paused
     return _ok(rid, {"paused": set_spawn_paused(bool(params.get("paused", True)))})
 
 
@@ -2090,7 +2073,7 @@ def _(rid, params: dict) -> dict:
 def _(rid, params: dict) -> dict:
     """Queue steering text into a live delegated child (the in-flight tool call is never cut). "queued"
     is not "delivered": a child past its final tool batch surfaces ``missed_steer`` on the parent entry."""
-    from tools.delegate_tool import steer_subagent
+    from agent.subagents.spawn import steer_subagent
     if not (subagent_id := _str_param(params, "subagent_id")):
         return _err(rid, 4000, "subagent_id required")
     if not (text := (params.get("text") or "").strip()):

@@ -4,9 +4,7 @@ import {
   type ModelOptionsResult,
 } from "@hermes/shared";
 import { createConfigApi } from "./api-config";
-import { createDashboardSessionMutations } from "./session-mutations";
-
-const mutateSessionHttp = createDashboardSessionMutations(fetchJSON);
+import { createSessionApi } from "./api-sessions";
 
 import type { AuxiliaryModelsResponse, ModelAssignmentResponse } from "./api-aux";
 import type { StatusResponse } from "./api-status";
@@ -43,14 +41,22 @@ export type {
   WebhooksResponse,
 } from "./api-webhooks";
 import type {
-  MessagingPlatform,
+  MessagingCatalogInstallResult,
+  MessagingPlatformTestResult,
+  MessagingPlatformsResponse,
+  MessagingPlatformUpdate,
   RelayLinkCode,
   RelayLinkCodeState,
   RelayLinksResponse,
 } from "./api-messaging";
 export type {
+  CatalogMessagingPlatform,
+  MessagingCatalogInstallResult,
   MessagingPlatform,
   MessagingPlatformEnvVar,
+  MessagingPlatformTestResult,
+  MessagingPlatformsResponse,
+  MessagingPlatformUpdate,
   RelayLinkCode,
   RelayLinkCodeState,
   RelayLinkedAccount,
@@ -225,15 +231,10 @@ export async function fetchJSON<T>(
       // Never resolve — the page is about to unload.
       return new Promise<T>(() => {});
     }
-    // Loopback mode: ``_SESSION_TOKEN`` rotates on every server restart
-    // (``hermes update``, ``hermes gateway restart``, etc.). A tab kept
-    // open across the restart holds the OLD token in
-    // ``window.__HERMES_SESSION_TOKEN__`` from the previous HTML render,
-    // so every fetch returns 401. The HTML is served ``Cache-Control:
-    // no-store`` so a reload picks up the freshly-injected token. Trigger
-    // that reload once on the first stale-token 401 — gated mode is
-    // handled above, so reaching here in gated mode means a real
-    // middleware failure that should not reload-loop.
+    // Outside gated mode the session token rotates on every server restart,
+    // so a tab kept open across one holds a stale token and every fetch
+    // returns 401. The HTML is served ``no-store``: reload once to pick up
+    // the fresh token. Gated mode is handled above and never reloads here.
     if (!window.__HERMES_AUTH_REQUIRED__ && !options?.allowUnauthorized) {
       if (attemptDashboardTokenReloadOnce()) {
         return new Promise<T>(() => {});
@@ -241,10 +242,13 @@ export async function fetchJSON<T>(
     }
   }
   if (res.ok) {
-    // Clear the stale-token reload guard: a successful 2xx proves the
-    // current ``window.__HERMES_SESSION_TOKEN__`` is valid, so the next
-    // 401 — if any — should be allowed to trigger its own reload cycle.
-    clearDashboardTokenReloadAttempt();
+    // A 2xx on a page that holds a token re-arms the one-shot reload, so a
+    // later stale-token 401 may reload again. A page served no token (the
+    // gateway's own listener withholds it) must not re-arm: open routes still
+    // answer 2xx there, and every later 401 would reload, forever.
+    if (window.__HERMES_SESSION_TOKEN__) {
+      clearDashboardTokenReloadAttempt();
+    }
   }
   if (!res.ok) {
     const text = await res.text().catch(() => res.statusText);
@@ -377,43 +381,6 @@ function appendQueryParam(url: string, key: string, value?: string): string {
   return `${url}${url.includes("?") ? "&" : "?"}${key}=${encodeURIComponent(value)}`;
 }
 
-export interface SessionQueryOptions {
-  profile?: string;
-  order?: "created" | "recent";
-  tree?: boolean;
-  source?: string | null;
-  sources?: string[];
-  excludeSources?: string[];
-}
-
-function normalizeSessionQueryOptions(
-  profileOrOptions?: string | SessionQueryOptions,
-  order: "created" | "recent" = "created",
-): SessionQueryOptions {
-  if (typeof profileOrOptions === "string") {
-    return { profile: profileOrOptions, order };
-  }
-  return {
-    profile: getManagementProfile(),
-    order,
-    ...(profileOrOptions ?? {}),
-  };
-}
-
-function appendSessionFilters(url: string, options: SessionQueryOptions): string {
-  let next = url;
-  next = appendQueryParam(next, "source", options.source ?? undefined);
-  if (options.sources && options.sources.length > 0) {
-    next = appendQueryParam(next, "sources", options.sources.join(","));
-  }
-  if (options.excludeSources && options.excludeSources.length > 0) {
-    next = appendQueryParam(next, "exclude_sources", options.excludeSources.join(","));
-  }
-  if (options.tree) {
-    next = appendQueryParam(next, "tree", "true");
-  }
-  return appendProfileParam(next, options.profile);
-}
 
 export const api = {
   buildWsUrl,
@@ -445,42 +412,7 @@ export const api = {
       window.location.assign(`${BASE}/login`);
       return r;
     }),
-  getSessions: (
-    limit = 20,
-    offset = 0,
-    profileOrOptions: string | SessionQueryOptions = getManagementProfile(),
-    order: "created" | "recent" = "created",
-  ) => {
-    const options = normalizeSessionQueryOptions(profileOrOptions, order);
-    return fetchJSON<PaginatedSessions>(
-      appendSessionFilters(
-        `/api/sessions?limit=${limit}&offset=${offset}&order=${options.order ?? order}`,
-        options,
-      ),
-    );
-  },
-  getSessionMessages: (
-    id: string,
-    profile = getManagementProfile(),
-    options?: { exact?: boolean },
-  ) =>
-    fetchJSON<SessionMessagesResponse>(
-      appendProfileParam(
-        `/api/sessions/${encodeURIComponent(id)}/messages?limit=500&order=latest${options?.exact ? "&exact=true" : ""}`,
-        profile,
-      ),
-    ),
-  getSessionChildren: (id: string, profile = getManagementProfile()) =>
-    fetchJSON<SessionChildrenResponse>(
-      appendProfileParam(
-        `/api/sessions/${encodeURIComponent(id)}/children`,
-        profile,
-      ),
-    ),
-  getSessionDetail: (id: string, profile = getManagementProfile()) =>
-    fetchJSON<SessionInfo>(
-      appendProfileParam(`/api/sessions/${encodeURIComponent(id)}`, profile),
-    ),
+  ...createSessionApi(fetchJSON, appendProfileParam, appendQueryParam, getManagementProfile),
   /**
    * Directories a FRESH dashboard chat may start in: the profile's explicit
    * projects plus discovered git repos (session-derived + scanned). ``scan``
@@ -494,63 +426,6 @@ export const api = {
         "scan",
         scan ? "1" : undefined,
       ),
-    ),
-  getSessionLatestDescendant: (id: string, profile = getManagementProfile()) =>
-    fetchJSON<SessionLatestDescendantResponse>(
-      appendProfileParam(
-        `/api/sessions/${encodeURIComponent(id)}/latest-descendant`,
-        profile,
-      ),
-    ),
-  deleteSession: (id: string, profile = getManagementProfile()) =>
-    mutateSessionHttp<{ ok: boolean }>(id, "DELETE", {}, profile),
-  getEmptySessionsCount: (profile = getManagementProfile()) =>
-    fetchJSON<{ count: number }>(
-      appendProfileParam("/api/sessions/empty/count", profile),
-    ),
-  deleteEmptySessions: (profile = getManagementProfile()) =>
-    fetchJSON<{ ok: boolean; deleted: number }>(
-      appendProfileParam("/api/sessions/empty", profile),
-      {
-        method: "DELETE",
-      },
-    ),
-  bulkDeleteSessions: (ids: string[], profile = getManagementProfile()) =>
-    fetchJSON<{ ok: boolean; deleted: number; skipped_active?: string[] }>("/api/sessions/bulk-delete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids, profile: profile || undefined }),
-    }),
-  renameSession: (id: string, title: string, profile = getManagementProfile()) =>
-    mutateSessionHttp<{ ok: boolean; title: string }>(id, "PATCH", { title }, profile),
-  getSessionStats: (profile = getManagementProfile()) =>
-    fetchJSON<SessionStoreStats>(appendProfileParam("/api/sessions/stats", profile)),
-  exportSessionUrl: (id: string, profile = getManagementProfile()) =>
-    appendProfileParam(`/api/sessions/${encodeURIComponent(id)}/export`, profile),
-  importSessions: (
-    sessions: Array<Record<string, unknown>>,
-    profile = getManagementProfile(),
-  ) => {
-    const id = sessions[0]?.id;
-    if (typeof id !== "string" || !id) return Promise.reject(new Error("session id is required"));
-    return mutateSessionHttp<SessionImportResponse>(id, "POST", { sessions }, profile);
-  },
-  pruneSessions: (
-    older_than_days: number,
-    source?: string,
-    profile = getManagementProfile(),
-  ) =>
-    fetchJSON<{ ok: boolean; removed: number; skipped_open: number }>(
-      "/api/sessions/prune",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          older_than_days,
-          source,
-          profile: profile || undefined,
-        }),
-      },
     ),
   listFiles: (path?: string) => {
     const query = path ? `?path=${encodeURIComponent(path)}` : "";
@@ -887,20 +762,6 @@ export const api = {
       },
     ),
 
-  // Session search (FTS5)
-  searchSessions: (
-    q: string,
-    profileOrOptions: string | SessionQueryOptions = getManagementProfile(),
-  ) => {
-    const options = normalizeSessionQueryOptions(profileOrOptions);
-    return fetchJSON<SessionSearchResponse>(
-      appendSessionFilters(
-        `/api/sessions/search?q=${encodeURIComponent(q)}`,
-        options,
-      ),
-    );
-  },
-
   // OAuth provider management
   getOAuthProviders: () =>
     fetchJSON<OAuthProvidersResponse>("/api/providers/oauth"),
@@ -944,6 +805,9 @@ export const api = {
   // Messaging platforms (gateway channels)
   getMessagingPlatforms: () =>
     fetchJSON<MessagingPlatformsResponse>("/api/messaging/platforms"),
+  // Stat-cheap digest of the list above, polled to notice installs made outside this page.
+  getMessagingPlatformsSignature: () =>
+    fetchJSON<{ signature: string }>("/api/messaging/platforms/signature"),
   // `live.applied` (or `hot_served` from older backends): the running gateway applied the change itself.
   updateMessagingPlatform: (id: string, body: MessagingPlatformUpdate) =>
     fetchJSON<{ ok: boolean; platform: string; hot_served?: boolean; live?: { applied: boolean; detail?: string; state?: string | null } }>(
@@ -966,6 +830,13 @@ export const api = {
       `/api/messaging/relay/${encodeURIComponent(platform)}/accounts/${encodeURIComponent(platformUserId)}`,
       { method: "DELETE" },
     ),
+  // Catalog platform install: can take minutes; a refusal is `ok: false` with the command to run.
+  installMessagingCatalogPlatform: (name: string) =>
+    fetchJSON<MessagingCatalogInstallResult>(`/api/messaging/catalog/${encodeURIComponent(name)}/install`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    }),
   testMessagingPlatform: (id: string) =>
     fetchJSON<MessagingPlatformTestResult>(
       `/api/messaging/platforms/${encodeURIComponent(id)}/test`,
@@ -1500,27 +1371,6 @@ export interface DebugShareResponse {
   auto_delete_seconds: number;
 }
 
-export interface SessionStoreStats {
-  total: number;
-  active_store: number;
-  /** Raw rows, including hidden child sessions; diagnostic only. */
-  stored_total?: number;
-  stored_active?: number;
-  archived: number;
-  messages: number;
-  by_source: Record<string, number>;
-}
-
-export interface SessionImportResponse {
-  ok: boolean;
-  imported: number;
-  skipped: number;
-  detached: number;
-  imported_ids: string[];
-  skipped_ids: string[];
-  errors: Array<Record<string, unknown>>;
-}
-
 export interface SkillHubResult {
   name: string;
   description: string;
@@ -1671,24 +1521,6 @@ export interface McpOAuthFlow {
   authorization_url: string | null;
   error: string | null;
   tools?: Array<{ name: string; description: string }>;
-}
-
-export interface MessagingPlatformsResponse {
-  env_path: string;
-  gateway_start_command: string;
-  platforms: MessagingPlatform[];
-}
-
-export interface MessagingPlatformUpdate {
-  enabled?: boolean;
-  env?: Record<string, string>;
-  clear_env?: string[];
-}
-
-export interface MessagingPlatformTestResult {
-  ok: boolean;
-  state: string;
-  message: string;
 }
 
 export interface PairingUser {
@@ -1939,51 +1771,6 @@ export interface ChatWorkspacesResponse {
   scan_enabled: boolean;
 }
 
-export type SessionKind = "root" | "branch" | "subagent" | "compression" | "other";
-
-export interface SessionInfo {
-  id: string;
-  source: string | null;
-  model: string | null;
-  title: string | null;
-  started_at: number;
-  ended_at: number | null;
-  last_active: number;
-  is_active: boolean;
-  message_count: number;
-  tool_call_count: number;
-  input_tokens: number;
-  output_tokens: number;
-  preview: string | null;
-  parent_session_id?: string | null;
-  kind?: SessionKind;
-  has_children?: boolean;
-  child_count?: number;
-  archived?: boolean;
-  pinned?: boolean;
-  /** Owning profile stamped by list/detail endpoints. */
-  profile?: string;
-}
-
-export interface SessionChildrenResponse {
-  parent_session_id: string;
-  children: SessionInfo[];
-}
-
-export interface SessionLatestDescendantResponse {
-  requested_session_id: string;
-  session_id: string;
-  path: string[];
-  changed: boolean;
-}
-
-export interface PaginatedSessions {
-  sessions: SessionInfo[];
-  total: number;
-  limit: number;
-  offset: number;
-}
-
 export interface EnvVarInfo {
   is_set: boolean;
   redacted_value: string | null;
@@ -2025,29 +1812,6 @@ export interface TelegramOnboardingApplyResponse {
   restart_action?: string;
   restart_pid?: number | null;
   restart_error?: string;
-}
-
-export interface SessionMessage {
-  role: "user" | "assistant" | "system" | "tool";
-  content: string | null;
-  tool_calls?: Array<{
-    id: string;
-    function: { name: string; arguments: string };
-  }>;
-  tool_name?: string;
-  tool_call_id?: string;
-  timestamp?: number;
-}
-
-export interface SessionMessagesResponse {
-  session_id: string;
-  messages: SessionMessage[];
-  pagination?: {
-    limit: number;
-    offset: number;
-    order: "latest" | "oldest";
-    returned: number;
-  };
 }
 
 export interface LogsResponse {
@@ -2311,18 +2075,6 @@ export interface ToolsetEnvResult {
   saved: string[];
   skipped: string[];
   is_set: Record<string, boolean>;
-}
-
-export interface SessionSearchResult extends SessionInfo {
-  session_id: string;
-  snippet: string;
-  role: string | null;
-  session_started: number | null;
-  lineage_root?: string;
-}
-
-export interface SessionSearchResponse {
-  results: SessionSearchResult[];
 }
 
 // ── Model info types ──────────────────────────────────────────────────

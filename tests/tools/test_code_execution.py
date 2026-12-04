@@ -93,12 +93,12 @@ class TestSandboxRequirements(unittest.TestCase):
 
 class TestInterruptedOutput(unittest.TestCase):
     def tearDown(self):
-        from tools.interrupt import set_interrupt
+        from tools.context import set_interrupt
 
         set_interrupt(False)
 
     def test_uses_recorded_interrupt_source(self):
-        from tools.interrupt import set_interrupt
+        from tools.context import set_interrupt
 
         set_interrupt(True, reason="superseded by a new live turn")
 
@@ -114,6 +114,18 @@ class TestHermesToolsGeneration(unittest.TestCase):
         src = generate_hermes_tools_module(list(SANDBOX_ALLOWED_TOOLS))
         for tool in SANDBOX_ALLOWED_TOOLS:
             self.assertIn(f"def {tool}(", src)
+
+    def test_patch_stub_keeps_its_positional_order(self):
+        """Scripts written against the stub call it positionally; the order is a public contract."""
+        ns = {}
+        exec(generate_hermes_tools_module(["patch"], transport="file"), ns)
+        ns["_call"] = lambda name, args: args
+        self.assertEqual(ns["patch"]("f.py", "old", "new", False, "replace"),
+                         {"path": "f.py", "old_string": "old", "new_string": "new", "replace_all": False,
+                          "mode": "replace", "patch": None, "cross_profile": False})
+        sent = ns["patch"](None, None, None, False, "patch", "*** Begin Patch")
+        self.assertEqual((sent["patch"], sent["cross_profile"]), ("*** Begin Patch", False))
+        self.assertIsNone(ns["patch"](patch="*** Begin Patch")["mode"])
 
 
 
@@ -278,8 +290,10 @@ class TestRemoteSharedHostLockdown(unittest.TestCase):
         # Behaviour, not command text: replay the recorded setup + launch
         # commands through a real shell against a private temp root.
         import shutil
-        import subprocess
+        import secrets
         import tempfile
+        from tests.tools._child_env_fixtures import RunToCompletionEnv
+
         mkdir_cmd = next(c for c in commands
                          if "mkdir -p" in c and "hermes_exec_" in c)
         env_ship, token = ships["sandbox.env"], tokens["sandbox.env"]
@@ -287,21 +301,23 @@ class TestRemoteSharedHostLockdown(unittest.TestCase):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root, True)
         local = root + sandbox
-        sh = lambda c: subprocess.run(["bash", "-c", c.replace(sandbox, local)],
-                                      capture_output=True, text=True, check=False)
-        self.assertEqual(sh(mkdir_cmd).returncode, 0)
-        for d in (local, f"{local}/rpc"):
-            self.assertEqual(os.stat(d).st_mode & 0o777, 0o700, d)
+        transport = RunToCompletionEnv(root)
+        sh = lambda command: transport.execute(command.replace(sandbox, local))
+        self.assertEqual(sh(mkdir_cmd)["returncode"], 0)
+        for directory in (local, f"{local}/rpc"):
+            self.assertEqual(os.stat(directory).st_mode & 0o777, 0o700, directory)
         with open(f"{local}/sandbox.env", "w") as fh:
             fh.write(env_ship.args[2])
         with open(f"{local}/script.py", "w") as fh:
             fh.write("import os, sys\nprint(os.environ['HERMES_RPC_TOKEN'])\nsys.exit(7)\n")
-        # The env reaches the child, its exit code is the command's, and the
-        # token never leaks into the outer shell (the backend's session
-        # snapshot dump; issue #71296 class).
-        run = sh(run_cmd + ' ; echo "[${HERMES_RPC_TOKEN:-}]"')
-        self.assertEqual(run.stdout.splitlines(), [token, "[]"], run.stderr)
-        self.assertEqual(sh(run_cmd).returncode, 7)
+        # The child receives the private env-file token; only the outer-shell
+        # marker is observable after the subshell exits. Never include the
+        # token value in an assertion message.
+        run = sh(run_cmd + ' ; echo "[${HERMES_RPC_TOKEN:-}]"')["output"].splitlines()
+        self.assertEqual(len(run), 2)
+        self.assertTrue(secrets.compare_digest(run[0], token))
+        self.assertEqual(run[1], "[]")
+        self.assertEqual(sh(run_cmd)["returncode"], 7)
 
 
 @unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
@@ -310,7 +326,7 @@ class TestExecuteCode(unittest.TestCase):
 
     def _run(self, code, enabled_tools=None):
         """Helper: run code with mocked handle_function_call."""
-        with patch("model_tools.handle_function_call", side_effect=_mock_handle_function_call):
+        with patch("tools.calls.handle_function_call", side_effect=_mock_handle_function_call):
             result = execute_code(
                 code=code,
                 task_id="test-task",
@@ -401,7 +417,7 @@ else:
                 function_name, function_args, task_id=task_id, user_task=user_task
             )
 
-        with patch("model_tools.handle_function_call", side_effect=slow_mock):
+        with patch("tools.calls.handle_function_call", side_effect=slow_mock):
             raw = execute_code(
                 code=code,
                 task_id="test-concurrent",
@@ -609,7 +625,7 @@ class TestEnvVarFiltering(unittest.TestCase):
         try:
             if extra_env:
                 os.environ.update(extra_env)
-            with patch("model_tools.handle_function_call", return_value='{}'), \
+            with patch("tools.calls.handle_function_call", return_value='{}'), \
                  patch("tools.code_execution_tool._load_config",
                        return_value={"timeout": 10, "max_tool_calls": 50}):
                 # reset=True: a session kernel's env is frozen at spawn, so
@@ -731,7 +747,7 @@ class TestExecuteCodeEdgeCases(unittest.TestCase):
         ImportError. Previously ``[]`` was conflated with ``None`` and
         broadened to every sandbox tool (#84271)."""
         code = "from hermes_tools import terminal\nprint('should not reach')\n"
-        with patch("model_tools.handle_function_call",
+        with patch("tools.calls.handle_function_call",
                    side_effect=_mock_handle_function_call):
             result = json.loads(execute_code(
                 code, task_id="test-empty-deny-all",
@@ -750,7 +766,7 @@ class TestExecuteCodeEdgeCases(unittest.TestCase):
         back to every sandbox tool — the exact authenticated manifest is used,
         and an empty intersection denies all (#84271)."""
         code = "from hermes_tools import terminal\nprint('fallback')\n"
-        with patch("model_tools.handle_function_call",
+        with patch("tools.calls.handle_function_call",
                    side_effect=_mock_handle_function_call):
             result = json.loads(execute_code(
                 code, task_id="test-nonoverlap",
@@ -773,7 +789,7 @@ class TestExecuteCodeEdgeCases(unittest.TestCase):
             "r = terminal('echo hi')\n"
             "print(r.get('output', ''))\n"
         )
-        with patch("model_tools.handle_function_call",
+        with patch("tools.calls.handle_function_call",
                    side_effect=_mock_handle_function_call):
             result = json.loads(execute_code(
                 code, task_id="test-none-default",
@@ -851,7 +867,7 @@ class TestInterruptHandling(unittest.TestCase):
     def test_interrupt_event_stops_execution(self):
         """When interrupt is set for the execution thread, execute_code should stop."""
         code = "import time; time.sleep(60); print('should not reach')"
-        from tools.interrupt import set_interrupt
+        from tools.context import set_interrupt
 
         # Capture the main thread ID so we can target the interrupt correctly.
         # execute_code runs in the current thread; set_interrupt needs its ID.
@@ -866,7 +882,7 @@ class TestInterruptHandling(unittest.TestCase):
         t.start()
 
         try:
-            with patch("model_tools.handle_function_call",
+            with patch("tools.calls.handle_function_call",
                         return_value=json.dumps({"ok": True})), \
                  patch("tools.code_execution_tool._load_config",
                        return_value={"timeout": 30, "max_tool_calls": 50}):
@@ -885,7 +901,7 @@ class TestHeadTailTruncation(unittest.TestCase):
     """Tests for head+tail truncation of large stdout in execute_code."""
 
     def _run(self, code):
-        with patch("model_tools.handle_function_call", side_effect=_mock_handle_function_call):
+        with patch("tools.calls.handle_function_call", side_effect=_mock_handle_function_call):
             result = execute_code(
                 code=code,
                 task_id="test-task",
@@ -1050,7 +1066,7 @@ class TestRpcTokenAuthorization(unittest.TestCase):
 
         def _run():
             with patch(
-                "model_tools.handle_function_call",
+                "tools.calls.handle_function_call",
                 side_effect=_mock_handle_function_call,
             ):
                 _rpc_server_loop(

@@ -474,7 +474,7 @@ def test_tool_executor_uses_canonical_responses_pairing_id():
     """The executor must emit the id used by the normalized assistant turn."""
     from types import SimpleNamespace
 
-    from agent.tool_executor import _pairing_tool_call_id
+    from agent.tool_executor.execution import _pairing_tool_call_id
 
     assert _pairing_tool_call_id(
         SimpleNamespace(id="fc_123", call_id="call_ABC")

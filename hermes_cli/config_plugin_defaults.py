@@ -285,13 +285,20 @@ def collect_profile_default_layers(
 
 def cached_profile_config(
     path_key: str, config_path, home: str | os.PathLike[str], managed: Mapping[str, Any], *,
-    want_deepcopy: bool,
+    want_deepcopy: bool, ignore_user_config: bool = False,
 ) -> Any | None:
-    """Return a warm effective config only when its raw profile and manifest sources are current."""
+    """Return a validated warm config hit for the normal or ignored-user-config loader."""
     from hermes_cli.config import (
         _LOAD_CONFIG_CACHE, _load_config_cache_hit, _load_config_cache_sig, _raw_config_cache_hit,
     )
 
+    if ignore_user_config:
+        ignored_key = f"{config_path}\0ignored"
+        if ignored_key not in _LOAD_CONFIG_CACHE:
+            return None
+        _, fast_sig = _load_config_cache_sig(config_path, ignore_user=True)
+        hit = _load_config_cache_hit(ignored_key, fast_sig)
+        return copy.deepcopy(hit) if hit is not None and want_deepcopy else hit
     if path_key not in _LOAD_CONFIG_CACHE:
         return None
     user_sig, base_cache_sig = _load_config_cache_sig(config_path)

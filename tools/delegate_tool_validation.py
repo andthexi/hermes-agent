@@ -2,14 +2,15 @@
 
 import logging
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Mapping
 
 from hermes_cli.auth_constants import AuthError
+from agent.subagents.routes import capture_parent_workspace, parent_profile_home
 from tools.delegate_tool_options import TaskRouteOptions, launch_policy
 
 logger = logging.getLogger("tools.delegate_tool")
+_WORKSPACE_UNSET = object()
 
 
 def resolve_task_options(tasks: list[dict[str, Any]]) -> tuple[list[TaskRouteOptions], list[str | None]]:
@@ -200,34 +201,17 @@ def _reasoning_verdict(model: str, provider: str, route: Mapping[str, Any], effo
     return result
 
 
-def _workspace_for_parent(parent_agent: Any) -> str | None:
-    from tools.delegate_tool_progress import _resolve_workspace_hint
-    return _resolve_workspace_hint(parent_agent)
-
-
-def _parent_profile_home(parent_agent: Any) -> Path:
-    """Read owner identity from typed persistence before any ambient selected-child scope."""
-    from hermes_constants import get_hermes_home
-
-    for owner in (getattr(parent_agent, "persistence", None), getattr(parent_agent, "_session_db", None)):
-        home = getattr(getattr(owner, "scope", None), "profile_dir", None)
-        if isinstance(home, (str, Path)):
-            return Path(home)
-    db_path = getattr(getattr(parent_agent, "_session_db", None), "db_path", None)
-    return Path(db_path).parent if isinstance(db_path, (str, Path)) else get_hermes_home()
-
-
 def _parent_tool_grant(parent_agent: Any, requested_names: tuple[str, ...] | list[str] = (),
                        *, include_bridges: bool = False) -> tuple[str, ...] | None:
     """Concrete tools visible to the owning parent before deferred tools are bridged."""
     if parent_agent is None:
         return None
-    owner_home = _parent_profile_home(parent_agent)
+    owner_home = parent_profile_home(parent_agent)
     try:
-        from tools.delegate_tool_routes import delegated_profile_scope
-        import model_tools
-        from tools import tool_search
-        from toolsets import agent_tool_surface, session_disabled_toolsets
+        from agent.subagents.routes import delegated_profile_scope
+        from tools.schemas import get_tool_definitions
+        from tools import deferral as tool_search
+        from tools.toolsets import agent_tool_surface, session_disabled_toolsets
         from agent.oneshot_footprint import agent_is_oneshot
 
         # Route resolution can be running inside a selected child profile. Rebind explicitly to
@@ -239,12 +223,11 @@ def _parent_tool_grant(parent_agent: Any, requested_names: tuple[str, ...] | lis
             disabled_toolsets = session_disabled_toolsets(
                 configured_disabled, getattr(parent_agent, "platform", None),
                 oneshot=agent_is_oneshot(parent_agent))
-            definitions = model_tools.get_tool_definitions(
+            definitions = get_tool_definitions(
                 enabled_toolsets=enabled_toolsets,
                 disabled_toolsets=disabled_toolsets,
                 quiet_mode=True,
                 skip_tool_search_assembly=True,
-                update_last_resolved_tool_names=False,
             ) or []
             search_config = tool_search.load_config_readonly()
             deferred_enabled = search_config.effective_defer_tools
@@ -344,10 +327,10 @@ def _strict_inherited_tool_ceiling(parent_agent: Any, parent_tool_grant: tuple[s
         return None
     if parent_tool_grant is None:
         raise ValueError("The owning parent's exact tool grant could not be verified.")
-    from tools.delegate_tool_toolsets import DELEGATE_BLOCKED_TOOLS
+    from agent.subagents.toolsets import DELEGATE_BLOCKED_TOOLS
     blocked = set(DELEGATE_BLOCKED_TOOLS)
     child_depth = int(getattr(parent_agent, "_delegate_depth", 0) or 0) + 1
-    from tools.delegate_tool_config import _get_max_spawn_depth, _get_orchestrator_enabled
+    from agent.subagents.config import _get_max_spawn_depth, _get_orchestrator_enabled
     if _get_orchestrator_enabled() and child_depth < _get_max_spawn_depth():
         blocked.discard("delegate_task")
     return tuple(sorted((set(parent_tool_grant) & set(ceiling)) - blocked))
@@ -418,7 +401,7 @@ def _exact_bridge_error(index: int, requested: set[str], bridges: frozenset[str]
 def _bridge_configuration_error(index: int, requested: set[str], bridges: frozenset[str]) -> str | None:
     if not requested & bridges:
         return None
-    from tools.tool_search import load_config_readonly
+    from tools.deferral import load_config_readonly
     return (f"Task {index}: exact bridge tools are disabled by tool_search configuration."
             if load_config_readonly().enabled == "off" else None)
 
@@ -427,19 +410,19 @@ def _validate_exact_profile_surface(index: int, option: TaskRouteOptions, route:
                                     profile_config: Mapping[str, Any], parent_agent: Any) -> str | None:
     """Prove every literal resolves in the selected profile's concrete registry surface."""
     from tools.tool_search_catalog import BRIDGE_TOOL_NAMES
-    from tools import tool_search
+    from tools import deferral as tool_search
     parent_live_names: set[str] = set(getattr(parent_agent, "valid_tool_names", ()) or ())
-    from tools.delegate_tool_toolsets import DELEGATE_BLOCKED_TOOLS
+    from agent.subagents.toolsets import DELEGATE_BLOCKED_TOOLS
     blocked = set(DELEGATE_BLOCKED_TOOLS)
     child_depth = int(getattr(parent_agent, "_delegate_depth", 0) or 0) + 1
-    from tools.delegate_tool_config import _get_max_spawn_depth, _get_orchestrator_enabled
+    from agent.subagents.config import _get_max_spawn_depth, _get_orchestrator_enabled
     if _get_orchestrator_enabled() and child_depth < _get_max_spawn_depth():
         blocked.discard("delegate_task")
     selected_home = getattr(route, "profile_home", None)
     config = dict(profile_config)
     if selected_home is None and option.profile_set:
         try:
-            from tools.delegate_tool_routes import _profile_home, delegated_profile_scope
+            from agent.subagents.routes import _profile_home, delegated_profile_scope
             from hermes_cli.config import load_config_readonly
             selected_home = _profile_home(option.profile)
             with delegated_profile_scope(selected_home):
@@ -448,12 +431,12 @@ def _validate_exact_profile_surface(index: int, option: TaskRouteOptions, route:
             return f"Task {index}: exact builtin tool grant could not inspect the selected profile ({type(exc).__name__})."
     try:
         from hermes_cli.tools_config import _get_platform_tools
-        from tools.delegate_tool_routes import delegated_profile_scope
+        from agent.subagents.routes import delegated_profile_scope
         from tools.registry import registry
-        from toolsets import session_disabled_toolsets
-        import model_tools
+        from tools.toolsets import session_disabled_toolsets
+        from tools.schemas import get_tool_definitions
         platform = str(getattr(parent_agent, "platform", None) or "cli")
-        parent_home = _parent_profile_home(parent_agent)
+        parent_home = parent_profile_home(parent_agent)
         parent_config = dict(profile_config)
         with delegated_profile_scope(parent_home):
             from hermes_cli.config import load_config_readonly
@@ -463,10 +446,10 @@ def _validate_exact_profile_surface(index: int, option: TaskRouteOptions, route:
         with delegated_profile_scope(selected_home):
             enabled = sorted(_get_platform_tools(config, platform))
             disabled = session_disabled_toolsets((config.get("agent") or {}).get("disabled_toolsets"), platform)
-            definitions = model_tools.get_tool_definitions(enabled_toolsets=enabled,
+            definitions = get_tool_definitions(enabled_toolsets=enabled,
                                                            skip_tool_search_assembly=True,
                                                            disabled_toolsets=disabled, quiet_mode=True,
-                                                           update_last_resolved_tool_names=False) or []
+) or []
             bridge_enabled = tool_search.load_config_readonly().enabled != "off"
             registered_names = {entry.name for entry in registry.get_all_entries()}
             available = _exact_surface_names(definitions, registered_names,
@@ -476,11 +459,10 @@ def _validate_exact_profile_surface(index: int, option: TaskRouteOptions, route:
             with delegated_profile_scope(parent_home):
                 enabled = sorted(_get_platform_tools(parent_config, platform))
                 disabled = session_disabled_toolsets((parent_config.get("agent") or {}).get("disabled_toolsets"), platform)
-                definitions = model_tools.get_tool_definitions(
+                definitions = get_tool_definitions(
                     enabled_toolsets=enabled, disabled_toolsets=disabled, quiet_mode=True,
                     skip_tool_search_assembly=True,
-                    update_last_resolved_tool_names=False,
-                ) or []
+                    ) or []
                 bridge_enabled = tool_search.load_config_readonly().enabled != "off"
                 registered_names = {entry.name for entry in registry.get_all_entries()}
                 available = _exact_surface_names(definitions, registered_names,
@@ -519,12 +501,16 @@ def _exact_surface_names(definitions: Any, registered: set[str],
 
 
 def _launch_policy(task: Mapping[str, Any], option: TaskRouteOptions, diagnostics: Mapping[str, Any], reason: str | None = None,
-                   *, profile_home: Any = None, workspace: str | None = None,
+                   *, profile_home: Any = None, workspace: Any = _WORKSPACE_UNSET,
                    parent_tool_grant: tuple[str, ...] | None = None):
     from agent.delegation_launch import with_diagnostics
     policy = with_diagnostics(launch_policy(task, option), diagnostics, reason)
-    return replace(policy, profile_home=str(profile_home) if profile_home is not None else None,
-                   workspace=workspace, parent_tool_grant=parent_tool_grant)
+    return replace(
+        policy, profile_home=str(profile_home) if profile_home is not None else None,
+        workspace=None if workspace is _WORKSPACE_UNSET else workspace,
+        workspace_snapshot_set=workspace is not _WORKSPACE_UNSET,
+        parent_tool_grant=parent_tool_grant,
+    )
 
 
 def _baseline_default_model(config: Mapping[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
@@ -542,7 +528,7 @@ def _baseline_default_model(config: Mapping[str, Any]) -> tuple[str | None, dict
 
 
 def _selected_profile_config(profile_home: Any) -> dict[str, Any]:
-    from tools.delegate_tool_routes import delegated_profile_scope
+    from agent.subagents.routes import delegated_profile_scope
     from hermes_cli.config import load_config_readonly
     with delegated_profile_scope(profile_home):
         return dict(load_config_readonly() or {})
@@ -550,7 +536,7 @@ def _selected_profile_config(profile_home: Any) -> dict[str, Any]:
 
 def _task_baseline(task: Mapping[str, Any], config: Mapping[str, Any], route: Any,
                    option: TaskRouteOptions) -> tuple[Any, Mapping[str, Any]]:
-    from tools.delegate_tool_routes import _profile_home, _profile_route
+    from agent.subagents.routes import _profile_home, _profile_route
 
     if task.get("profile"):
         home = _profile_home(task["profile"])
@@ -558,11 +544,11 @@ def _task_baseline(task: Mapping[str, Any], config: Mapping[str, Any], route: An
             selected = _profile_route(home)
             return selected, _selected_profile_config(selected.profile_home)
         # An explicit provider replaces the profile's provider, so do not resolve its credentials.
-        from tools.delegate_tool_routes import _refuse_under_worker_snapshot
+        from agent.subagents.routes import _refuse_under_worker_snapshot
         _refuse_under_worker_snapshot(home)
         profile_config = _selected_profile_config(home)
         from hermes_constants import resolve_reasoning_config
-        from tools.delegate_tool_config import ResolvedReasoning
+        from agent.subagents.config import ResolvedReasoning
         model_block = profile_config.get("model")
         baseline_provider = str(model_block.get("provider") or "custom") if isinstance(model_block, Mapping) else "custom"
         default_route = None
@@ -680,7 +666,10 @@ def _validate_task_route(model: str, provider: str, creds: dict[str, Any], profi
 
 
 def _resolve_task_reasoning(option: TaskRouteOptions, model: str | None, provider: str | None,
-                            creds: dict[str, Any], route: Any, parent_agent: Any):
+                            creds: dict[str, Any], route: Any, parent_agent: Any,
+                            workspace_snapshot: Any = _WORKSPACE_UNSET):
+    if workspace_snapshot is _WORKSPACE_UNSET:
+        workspace_snapshot = capture_parent_workspace(parent_agent)
     effort = option.reasoning_effort if option.reasoning_effort_set else route.reasoning_effort
     effective_api_mode = creds.get("api_mode")
     if (not effective_api_mode and not creds.get("provider") and not creds.get("command")
@@ -728,7 +717,7 @@ def _resolve_task_reasoning(option: TaskRouteOptions, model: str | None, provide
                      tools=option.tools, skills=option.skills,
                      profile_home=(str(route.profile_home) if route.profile_home is not None else
                                    (str(_parent_home(parent_agent)) if option.skills is not None else None)),
-                     workspace=_workspace_for_parent(parent_agent) if parent_agent is not None else None)
+                     workspace=workspace_snapshot, workspace_snapshot_set=True)
     if option.tools_set:
         policy = replace(policy, admitted_tool_names=option.tools)
     if route.diagnostics:
@@ -737,8 +726,11 @@ def _resolve_task_reasoning(option: TaskRouteOptions, model: str | None, provide
 
 
 def _preflight_selected_skills(option: TaskRouteOptions, profile_home: Any,
-                               parent_agent: Any = None) -> tuple[str | None, tuple[str, ...], tuple[tuple[str, str], ...]]:
+                               workspace_snapshot: Any = _WORKSPACE_UNSET, parent_agent: Any = None
+                               ) -> tuple[str | None, tuple[str, ...], tuple[tuple[str, str], ...]]:
     """Validate requested skill names against the selected profile before child inference."""
+    if workspace_snapshot is _WORKSPACE_UNSET:
+        workspace_snapshot = capture_parent_workspace(parent_agent)
     if not option.skills_set or option.skills is None:
         return None, (), ()
     from agent.delegation_launch import preload_skill, skill_preflight_fingerprint
@@ -749,16 +741,14 @@ def _preflight_selected_skills(option: TaskRouteOptions, profile_home: Any,
         selected_home = profile_home or _parent_home(parent_agent)
         from contextlib import nullcontext
         from agent.runtime_cwd import reset_session_cwd, set_session_cwd
-        from tools.delegate_tool_routes import delegated_profile_scope
+        from agent.subagents.routes import delegated_profile_scope
         profile_context = delegated_profile_scope(selected_home) if selected_home else nullcontext()
-        workspace = _workspace_for_parent(parent_agent)
-        cwd_token = set_session_cwd(workspace) if workspace else None
+        cwd_token = set_session_cwd(workspace_snapshot)
         try:
             with profile_context:
                 payload = preload_skill(identifier, None, home_override=selected_home)
         finally:
-            if cwd_token is not None:
-                reset_session_cwd(cwd_token)
+            reset_session_cwd(cwd_token)
         if payload.get("success") is not True:
             from agent.delegation_launch import _canonical_skill_error
             missing.append((identifier, _canonical_skill_error(payload, identifier)))
@@ -781,19 +771,16 @@ def _preflight_selected_skills(option: TaskRouteOptions, profile_home: Any,
 
 
 def _parent_home(parent_agent: Any) -> Any:
-    if parent_agent is None:
-        return None
-    from hermes_constants import get_hermes_home
-    return get_hermes_home()
+    return parent_profile_home(parent_agent) if parent_agent is not None else None
 
 
 def _replace_refused(route: Any, task: Mapping[str, Any], option: TaskRouteOptions, error: Exception,
-                     parent_agent: Any = None) -> Any:
+                     parent_agent: Any = None, workspace_snapshot: str | None = None) -> Any:
     message = str(error)
     diagnostics = {"validation": "refused", "warning": message}
     policy = _launch_policy(
         task, option, diagnostics, message, profile_home=route.profile_home,
-        workspace=_workspace_for_parent(parent_agent) if parent_agent is not None else None,
+        workspace=workspace_snapshot,
         parent_tool_grant=_parent_tool_grant(parent_agent),
     )
     return replace(route, error=message, diagnostics=diagnostics, launch_policy=policy)
@@ -847,32 +834,35 @@ def _inherited_external_tool_error(route: Any, parent_agent: Any) -> str | None:
 
 
 def _apply_legacy_route_policy(task: Mapping[str, Any], option: TaskRouteOptions, route: Any,
-                               parent_agent: Any) -> Any:
+                               parent_agent: Any, workspace_snapshot: str | None) -> Any:
     error = _inherited_external_tool_error(route, parent_agent)
     if error:
-        return _refuse_inherited_external_route(route, task, option, error, parent_agent)
+        return _refuse_inherited_external_route(route, task, option, error, parent_agent, workspace_snapshot)
     try:
         route_policy = _legacy_route_policy(task, route, parent_agent)
     except ValueError as exc:
-        return _replace_refused(route, task, option, exc, parent_agent)
+        return _replace_refused(route, task, option, exc, parent_agent, workspace_snapshot)
     if not route.diagnostics and getattr(route_policy, "admitted_tool_names", None) is None:
         return route
     return replace(route, launch_policy=route_policy)
 
 
 def _refuse_inherited_external_route(route: Any, task: Mapping[str, Any], option: TaskRouteOptions,
-                                     error: str, parent_agent: Any) -> Any:
-    refused = _replace_refused(route, task, option, ValueError(error), parent_agent)
+                                     error: str, parent_agent: Any, workspace_snapshot: str | None) -> Any:
+    refused = _replace_refused(route, task, option, ValueError(error), parent_agent, workspace_snapshot)
     return replace(refused, creds={**route.creds, **refused.creds})
 
 
 def _apply_task_route_options(index: int, task: Mapping[str, Any], option: TaskRouteOptions, route: Any,
-                              config: Mapping[str, Any], parent_agent: Any) -> Any:
+                              config: Mapping[str, Any], parent_agent: Any,
+                              workspace_snapshot: Any = _WORKSPACE_UNSET) -> Any:
     """Refuse unrouteable tasks and unsupported inherited exact grants."""
+    if workspace_snapshot is _WORKSPACE_UNSET:
+        workspace_snapshot = capture_parent_workspace(parent_agent)
     if not option.any_set:
-        return _apply_legacy_route_policy(task, option, route, parent_agent)
+        return _apply_legacy_route_policy(task, option, route, parent_agent, workspace_snapshot)
     if route.error:
-        return _replace_refused(route, task, option, ValueError(route.error), parent_agent)
+        return _replace_refused(route, task, option, ValueError(route.error), parent_agent, workspace_snapshot)
 
     def _grant_error_for(option: TaskRouteOptions, selected_route: Any, config: Mapping[str, Any]) -> str | None:
         if not option.tools_set:
@@ -898,17 +888,19 @@ def _apply_task_route_options(index: int, task: Mapping[str, Any], option: TaskR
             )
         selected_route, loaded_config = _task_baseline(task, config, route, option)
         if option.profile_set and selected_route.profile_home is None:
-            from tools.delegate_tool_routes import _profile_home, _profile_route
+            from agent.subagents.routes import _profile_home, _profile_route
             selected_route = _profile_route(_profile_home(option.profile))
             loaded_config = _selected_profile_config(selected_route.profile_home)
         if policy_error := _inherited_external_tool_error(selected_route, parent_agent):
-            return _refuse_inherited_external_route(selected_route, task, option, policy_error, parent_agent)
+            return _refuse_inherited_external_route(
+                selected_route, task, option, policy_error, parent_agent, workspace_snapshot,
+            )
         profile_config = dict(loaded_config)
         if option.tools_set:
             grant_error = _grant_error_for(option, selected_route, profile_config)
             if grant_error:
                 raise ValueError(grant_error)
-        from tools.delegate_tool_routes import delegated_profile_scope
+        from agent.subagents.routes import delegated_profile_scope
         with delegated_profile_scope(selected_route.profile_home):
             credentials = dict(selected_route.creds)
             routing = dict(selected_route.routing_cfg)
@@ -929,19 +921,19 @@ def _apply_task_route_options(index: int, task: Mapping[str, Any], option: TaskR
                 diagnostics = dict(selected_route.diagnostics)
 
             effort, policy, reasoning_diagnostics = _resolve_task_reasoning(
-                option, model, provider, credentials, selected_route, parent_agent)
+                option, model, provider, credentials, selected_route, parent_agent, workspace_snapshot)
             policy = _compose_parent_tool_policy(policy, parent_agent, option)
             policy = replace(
                 policy, system_prompt=option.system_prompt, system_prompt_mode=option.system_prompt_mode,
                 tools=option.tools, skills=option.skills,
                 profile_home=(str(selected_route.profile_home) if selected_route.profile_home is not None else
                               (str(_parent_home(parent_agent)) if option.skills is not None else None)),
-                workspace=_workspace_for_parent(parent_agent) if parent_agent is not None else None,
+                workspace=workspace_snapshot, workspace_snapshot_set=True,
             )
             if option.tools_set:
                 policy = replace(policy, admitted_tool_names=option.tools)
             skill_error, _missing_skills, skill_snapshot = _preflight_selected_skills(
-                option, selected_route.profile_home, parent_agent)
+                option, selected_route.profile_home, workspace_snapshot, parent_agent)
             if skill_error:
                 logger.warning("Delegated skill preflight refused: %s", skill_error)
                 raise ValueError(skill_error)
@@ -966,18 +958,24 @@ def _apply_task_route_options(index: int, task: Mapping[str, Any], option: TaskR
         return replace(selected_route, creds={**credentials, **({"model": model} if option.route_pinned else {})},
                        routing_cfg=routing, reasoning_effort=effort, diagnostics=diagnostics, launch_policy=policy)
     except (ValueError, KeyError, TypeError, AuthError) as exc:
-        return _replace_refused(route, task, option, exc, parent_agent)
+        return _replace_refused(route, task, option, exc, parent_agent, workspace_snapshot)
 
 
 def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, Any], parent_agent: Any,
                         routes: list[Any], options: list[TaskRouteOptions], errors: list[str | None],
-                        base_route: Any = None) -> list[Any]:
+                        base_route: Any = None, *, workspace_snapshot: Any = _WORKSPACE_UNSET) -> list[Any]:
     """Apply options after backend selection without overwriting backend refusals."""
+    if workspace_snapshot is _WORKSPACE_UNSET:
+        workspace_snapshot = capture_parent_workspace(parent_agent)
     resolved = []
     for index, (task, option, route, error) in enumerate(zip(task_list, options, routes, errors)):
         if error:
             route = replace(route, error=error, diagnostics={"validation": "refused", "warning": error})
-            resolved.append(_replace_refused(route, task, option, ValueError(error), parent_agent))
+            resolved.append(_replace_refused(
+                route, task, option, ValueError(error), parent_agent, workspace_snapshot,
+            ))
             continue
-        resolved.append(_apply_task_route_options(index, task, option, route, config, parent_agent))
+        resolved.append(_apply_task_route_options(
+            index, task, option, route, config, parent_agent, workspace_snapshot,
+        ))
     return resolved

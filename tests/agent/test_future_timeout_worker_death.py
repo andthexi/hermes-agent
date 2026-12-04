@@ -25,7 +25,7 @@ from agent.conversation_compression import (
     _await_worker_within_budget,
     _join_cancelled_worker,
 )
-from agent.tool_executor import _poll_sequential_future
+from agent.tool_executor.execution import _poll_sequential_future
 
 
 def _settled_dead_future(pool, exc):

@@ -4,29 +4,23 @@ import json
 
 
 def test_remote_concurrent_cells_keep_one_authority_window(tmp_path):
-    import os
-    import subprocess
     import threading
-    from pm.shell import bash
+    from tests.tools._child_env_fixtures import RunToCompletionEnv
     from tools.code_kernel_remote import (
         _REMOTE_KERNELS, execute_in_remote_kernel, shutdown_remote_kernels_for_owner,
     )
-    from tools.thread_context import exact_tool_scope
+    from tools.context import exact_tool_scope
 
-    shell = bash()
-    assert shell
     first_result_waiting, release_first_result = threading.Event(), threading.Event()
     second_request_published = threading.Event()
 
-    class LocalFileEnvironment:
-        def __init__(self):
+    class LocalFileEnvironment(RunToCompletionEnv):
+        def __init__(self, root):
+            super().__init__(root)
             self.lock = threading.Lock()
             self.first_result_paused = False
 
-        def get_temp_dir(self):
-            return str(tmp_path)
-
-        def execute(self, command, cwd="/", timeout=20, stdin_data=None):
+        def execute(self, command, cwd=None, timeout=20, stdin_data=None):
             if "cell_req_000002" in command:
                 second_request_published.set()
             if "cat" in command and "cell_res_000001.json" in command:
@@ -36,12 +30,9 @@ def test_remote_concurrent_cells_keep_one_authority_window(tmp_path):
                 if pause:
                     first_result_waiting.set()
                     assert release_first_result.wait(timeout=10)
-            result = subprocess.run([shell, "-c", command], cwd=cwd, timeout=timeout,
-                                    env=dict(os.environ), input=stdin_data or "", capture_output=True,
-                                    text=True, check=False)
-            return {"output": result.stdout + result.stderr, "returncode": result.returncode}
+            return super().execute(command, cwd=cwd, timeout=timeout, stdin_data=stdin_data)
 
-    env = LocalFileEnvironment()
+    env = LocalFileEnvironment(tmp_path)
     source_a, source_b = tmp_path / "parallel-a.txt", tmp_path / "parallel-b.txt"
     source_a.write_text("first remote cell", encoding="utf-8")
     source_b.write_text("second remote cell", encoding="utf-8")
@@ -94,25 +85,14 @@ def test_remote_concurrent_cells_keep_one_authority_window(tmp_path):
     assert not any(kernel.owner == "remote-cell-window" for kernel in _REMOTE_KERNELS.values())
 
 def test_remote_persistent_kernel_runs_real_cell_and_rpc_over_file_transport(tmp_path):
-    import os
-    import subprocess
-    from pm.shell import bash
+    from tests.tools._child_env_fixtures import RunToCompletionEnv
     from tools.code_execution_tool import SANDBOX_ALLOWED_TOOLS
     from tools.code_kernel_remote import (
         _REMOTE_KERNELS, execute_in_remote_kernel, shutdown_remote_kernels_for_owner,
     )
-    from tools.thread_context import exact_tool_scope
+    from tools.context import exact_tool_scope
 
-    shell = bash()
-    assert shell
-    class LocalFileEnvironment:
-        def get_temp_dir(self): return str(tmp_path)
-        def execute(self, command, cwd="/", timeout=20, stdin_data=None):
-            result = subprocess.run([shell, "-c", command], cwd=cwd, timeout=timeout,
-                                    env=dict(os.environ), input=stdin_data or "", capture_output=True,
-                                    text=True, check=False)
-            return {"output": result.stdout + result.stderr, "returncode": result.returncode}
-    env = LocalFileEnvironment()
+    env = RunToCompletionEnv(tmp_path)
     source = tmp_path / "persistent-source.txt"
     source.write_text("remote persistent file fixture\n", encoding="utf-8")
     forbidden = tmp_path / "persistent-forbidden.txt"

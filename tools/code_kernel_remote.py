@@ -29,8 +29,15 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from tools.code_execution_rpc import _execute_checked, _private_dirs_cmd, _remote_write, _rpc_token_ok
-from tools.code_kernel import CellAuthority, RUNNER_CELL_SOURCE, KernelRegistry, stale_modules_warning
+from agent.memory_provider import spawn_context_thread
+from tools.code_execution_policy import intersect_sandbox_helpers as _intersect_sandbox_helpers
+from tools.code_execution_rpc import (
+    _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, _rpc_token_ok, tool_errors_since,
+)
+from tools.code_kernel import (
+    CellAuthority, RUNNER_CELL_SOURCE, KernelRegistry, _resolve_owner, stale_modules_warning,
+)
+from tools.context import exact_tool_scope, propagate_context_to_thread
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +150,7 @@ class RemoteKernel:
         authority for whose sandbox its commands may reach, never a caller's bound scope. With the
         owning sandbox already bound (a later turn of it: its own, newer fence) or never hosted
         this is the identity."""
-        from tools.environments.sandbox_scope import hosted_scope, sandbox_identity
+        from terminal_backends.hosted_scope import hosted_scope, sandbox_identity
         scope, bound = self.owner_scope, hosted_scope()
         if scope is None or (bound is not None and sandbox_identity(bound) == sandbox_identity(scope)):
             yield
@@ -307,7 +314,7 @@ def _acquire_remote_kernel(env, env_type: str, owner: str, task_env_id: str,
                            idle_exit: int) -> tuple[Optional[RemoteKernel], bool, bool, bool]:
     """Find/respawn the owner's kernel: (kernel|None, reused, state_reset, state_lost); reaps
     idle-expired entries on the way in."""
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     owner_scope = hosted_scope()
     key = _kernel_key(owner, env_type, task_env_id, sandbox_tools)
     state_lost = state_reset = False
@@ -382,8 +389,6 @@ def execute_in_remote_kernel(
     """Run one cell in the owner's remote kernel. Returns the raw cell result dict (caller
     post-processes output), or ``None`` when no kernel could be spawned (caller falls open to
     per-call). ``state_lost``/``state_reset``/``reused`` ride in the ``kernel`` sub-dict."""
-    from tools.code_execution_tool import _intersect_sandbox_helpers
-    from tools.code_kernel import _resolve_owner
     sandbox_tools = _intersect_sandbox_helpers(sandbox_tools)
     owner = _resolve_owner(task_env_id)
     kernel, reused, state_reset, state_lost = _acquire_remote_kernel(
@@ -429,10 +434,6 @@ def _run_attached_cell_window(kernel: RemoteKernel, key: tuple, code: str, *, en
                               reused: bool, state_reset: bool, state_lost: bool,
                        session_id: str | None = None, turn_id: str | None = None,
                        conversation_id: str | None = None) -> dict[str, Any]:
-    from agent.memory_provider import spawn_context_thread
-    from tools.code_execution_rpc import tool_errors_since
-    from tools.thread_context import exact_tool_scope, propagate_context_to_thread
-    from tools.code_execution_rpc import _rpc_poll_loop
     # Clean stale tool-RPC requests from a previous cell before arming this cell's poll loop, so
     # a background thread the last cell leaked cannot smuggle a call into this authority window.
     q_rpc = shlex.quote(kernel.kernel_dir + '/rpc')

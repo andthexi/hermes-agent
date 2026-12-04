@@ -340,7 +340,7 @@ def test_wrapup_lands_in_the_persisted_row_via_pre_flush_hook(monkeypatch, tmp_p
     """The wrap-up notice must be injected BEFORE the tool row is flushed, or it
     never reaches SQLite: prepare_iteration's own call always runs on an
     already-persisted row (the previous iteration's flush already ran)."""
-    from agent.tool_executor import _flush_session_db_after_tool_progress
+    from agent.tool_executor.execution import _flush_session_db_after_tool_progress
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_read import transcript_rows
     from agent.conversation_loop import RUN_BUDGET_WRAPUP_NOTICE

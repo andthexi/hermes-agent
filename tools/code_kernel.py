@@ -38,6 +38,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from agent import deadline as agent_deadline
+from tools.code_execution_policy import intersect_sandbox_helpers as _intersect_sandbox_helpers
+from tools.context import current_exact_tool_scope, exact_tool_scope, prompt_callback_accessors
 
 logger = logging.getLogger(__name__)
 
@@ -282,7 +284,6 @@ class CellAuthority:
         import threading
         self.task_id = task_id
         exact_tools = None if allowed_tools is None else frozenset(allowed_tools)
-        from tools.thread_context import current_exact_tool_scope
         exact_scope = current_exact_tool_scope()
         self.allowed_tools = (exact_tools if exact_scope is None else
                               exact_scope if exact_tools is None else exact_tools & exact_scope)
@@ -296,8 +297,7 @@ class CellAuthority:
         # ((getter, setter), captured value) per thread-local prompt callback (approval, sudo, vault unlock…)
         self._callbacks: list = []
         try:
-            from tools.thread_context import _callback_api
-            self._callbacks = [(pair, pair[0]()) for pair in _callback_api()]
+            self._callbacks = [(pair, pair[0]()) for pair in prompt_callback_accessors()]
         except Exception:
             # Fail-closed like propagate_context_to_thread: no callbacks → dangerous approvals deny.
             self._callbacks = []
@@ -318,7 +318,7 @@ class CellAuthority:
             return self.ctx.copy().run(self._invoke, tool_name, tool_args)
 
     def _invoke(self, tool_name: str, tool_args: dict) -> str:
-        from model_tools import handle_function_call
+        from tools.calls import handle_function_call
         from tools.file_tools_read_tracking import programmatic_file_read
         previous = None
         if self._callbacks:
@@ -336,7 +336,6 @@ class CellAuthority:
                 identity["turn_id"] = self.turn_id
             if self.conversation_id is not None:
                 identity["conversation_id"] = self.conversation_id
-            from tools.thread_context import exact_tool_scope
             with exact_tool_scope(self.allowed_tools), programmatic_file_read():
                 return handle_function_call(tool_name, tool_args, task_id=self.task_id, **identity)
         finally:
@@ -505,12 +504,12 @@ def _resolve_owner(task_id: str) -> str:
     (verified live, both directions). Children get their own kernels keyed by delegation session id.
     """
     try:
-        from tools.approval_context import get_current_session_key
+        from approval.context import get_current_session_key
         session_key = get_current_session_key(default="")
     except Exception:
         session_key = ""
     owner = session_key or (task_id or "")
-    from tools.environments.sandbox_scope import current_sandbox_key
+    from terminal_backends.hosted_scope import current_sandbox_key
     if sandbox := current_sandbox_key():
         # Session keys are not unique across hosted agents; a kernel belongs to one agent's sandbox.
         owner = f"{sandbox}:{owner}"
@@ -536,14 +535,14 @@ def session_close_owner(owner: str) -> str:
     key (as ``_resolve_owner`` stamps it) and only the current agent's kernels match — never
     another agent's identically-keyed session. Locally there is no sandbox key and the bare
     session key is matched exactly, so an owner is never torn down as another's colon-suffix."""
-    from tools.environments.sandbox_scope import current_sandbox_key
+    from terminal_backends.hosted_scope import current_sandbox_key
     if sandbox := current_sandbox_key():
         owner = f"{sandbox}:{owner}"
     return owner
 
 
 def shutdown_kernels_for_owner(owner: str) -> None:
-    """Dispose every kernel a session owns — wired into ``tools.approval.clear_session``
+    """Dispose every kernel a session owns — wired into ``approval.gate.clear_session``
     so kernels die at the same boundary that clears approval/yolo state (/new, session close).
 
     See #88637.
@@ -1047,7 +1046,6 @@ def execute_in_session_kernel(
 ) -> str:
     """Run one cell in the (owner, mode, python, cwd, tools) session kernel. The owner is the
     session key (``_resolve_owner``), not the per-turn task id, so state survives across turns."""
-    from tools.code_execution_tool import _intersect_sandbox_helpers
     sandbox_tools = _intersect_sandbox_helpers(sandbox_tools)
     key = (_resolve_owner(task_id) or "", mode, child_python, child_cwd, tuple(sorted(sandbox_tools)))
     exec_start = time.monotonic()

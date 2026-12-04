@@ -346,7 +346,7 @@ def test_codex_app_server_public_delegate_refuses_grants_and_preserves_ultra(tmp
     from hermes_state import SessionDB
     from run_agent import AIAgent
     from tests.fakes.providers.codex_app_server import FakeCodex
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     home = tmp_path / "codex-profile" / ".hermes"
     home.mkdir(parents=True)
@@ -499,7 +499,7 @@ def test_strict_child_image_corrupt_recovery_is_not_blocked():
 def test_route_report_ignores_synthetic_diagnostics_but_reports_real_metadata():
     from unittest.mock import MagicMock
 
-    from tools.delegate_tool_child_run import _route_report
+    from agent.subagents.child_run import _route_report
 
     child = SimpleNamespace(
         _delegate_route={"backend": "fixture"}, provider="custom", model="fixture-model",

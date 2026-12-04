@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { prettyName } from '@/lib/text'
 import type { ConfigFieldSchema } from '@/types/config-field-schema'
@@ -29,6 +30,7 @@ interface ConfigFieldSelectProps {
   schema: ConfigFieldSchema
   schemaKey: string
   value: unknown
+  segmented?: boolean
 }
 
 export function renderConfigFieldSelect({
@@ -39,7 +41,8 @@ export function renderConfigFieldSelect({
   renderRow,
   schema,
   schemaKey,
-  value
+  value,
+  segmented = false
 }: ConfigFieldSelectProps): ReactNode | undefined {
   if (!options) {
     return undefined
@@ -76,6 +79,17 @@ export function renderConfigFieldSelect({
     : schemaKey === 'memory.provider'
       ? copy.builtinOnly
       : copy.noneParen
+
+  if (segmented) {
+    return renderRow(
+      <SegmentedControl
+        onChange={next => onChange(next === EMPTY_SELECT_VALUE ? '' : next)}
+        options={options.map(option => ({ id: option || EMPTY_SELECT_VALUE, label: option ? (optionLabels?.[option] ?? prettyName(option)) : emptyLabel }))}
+        sizing="content"
+        value={String(value ?? '') || EMPTY_SELECT_VALUE}
+      />
+    )
+  }
 
   return renderRow(
     <Select

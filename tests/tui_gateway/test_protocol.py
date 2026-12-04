@@ -9,68 +9,15 @@ import sys
 import threading
 import time
 import types
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 from pathlib import Path
 
 import pytest
-
-_original_stdout = sys.stdout
-
-
-@pytest.fixture(autouse=True)
-def _restore_stdout():
-    yield
-    sys.stdout = _original_stdout
-
-
-@pytest.fixture()
-def server():
-    # The sys.modules mocks only need to cover the *initial* import — once
-    # tui_gateway.server is cached, they are inert. Keeping them active for
-    # the whole test poisons any module first imported inside a test body:
-    # e.g. hermes_cli.active_sessions would bind the mocked get_hermes_home
-    # (a fixed shared path) forever, leaking active-session registry entries
-    # across every later test in the process. Scope the patch to the import.
-    #
-    # Import server_requests (pure stdlib) and transport BEFORE the window: the patch drops every module first
-    # imported inside it, so otherwise the module server.py binds its sinks on (write/emit/answerable) would vanish
-    # from sys.modules and a test's own ``from tui_gateway import server_requests`` would get a fresh,
-    # unbound copy whose default sinks drop frames and treat every client as answerable. Likewise a test's
-    # ``from tui_gateway.transport import bind_transport`` would bind a fresh module's ContextVar that the
-    # server's ``current_transport()`` never reads (first-in-process test sees ``_stdio_transport`` as caller).
-    import tui_gateway.server_requests
-    import tui_gateway.transport
-    import hermes_constants  # real get_process_hermes_home: a mocked one put state.db under the cwd (repo)
-    with patch.dict("sys.modules", {
-        "hermes_constants": MagicMock(get_hermes_home=MagicMock(return_value="/tmp/hermes_test"),
-                                      get_process_hermes_home=hermes_constants.get_process_hermes_home),
-        "hermes_cli.env_loader": MagicMock(),
-        "hermes_cli.banner": MagicMock(),
-        "hermes_state": MagicMock(),
-    }):
-        import importlib
-        mod = importlib.import_module("tui_gateway.server")
-
-    # Snapshot the RPC registry: several tests below stub handlers
-    # ("slash.exec", "fast.ping", ...) directly in the module-level dict,
-    # which is shared with every other test file in the process.
-    methods = dict(mod._methods)
-    real_stdout = mod._real_stdout
-    yield mod
-    # Reset module-level state without re-importing. importlib.reload
-    # would re-register the module's atexit hooks (ThreadPoolExecutor
-    # shutdown, _shutdown_sessions); the duplicates race the stderr
-    # buffer at interpreter shutdown and surface as Fatal Python error:
-    # _enter_buffered_busy. Restoring the dicts in place gives the next
-    # test a clean slate.
-    mod._methods.clear()
-    mod._methods.update(methods)
-    mod._real_stdout = real_stdout
-    for sid in list(mod._sessions):
-        mod._close_session_by_id(sid, end_reason="test_cleanup")
-    from tui_gateway import server_requests
-    server_requests.reset_for_tests()
-    mod._live_transports.clear()
+from tests.tui_gateway.fixtures.session_resume import (
+    install_resume_store as _resume_store,
+    resume_messages as _messages,
+    restore_stdout as _restore_stdout,
+)
 
 
 @pytest.fixture()
@@ -147,8 +94,8 @@ def test_session_interrupt_uses_explicit_stop_compatibility(server, monkeypatch,
 
 def test_live_session_payload_replays_pending_approval(server, monkeypatch):
     """A reattached client receives the approval that was emitted while detached."""
-    from tools import approval
-    from tools import approval_gateway_wait
+    from approval import gate as approval
+    from approval import gateway_wait as approval_gateway_wait
 
     session = {
         "agent": types.SimpleNamespace(),
@@ -589,7 +536,7 @@ def test_clear_pending_cancels_only_that_session(capture):
 
 
 def test_approval_pending_replays_unresolved_requests(server, monkeypatch):
-    from tools import approval
+    from approval import gate as approval
 
     server._sessions["ui-1"] = {"session_key": "agent-1", "history": []}
     pending = [{"request_id": "req-1", "command": "danger"}]
@@ -603,7 +550,7 @@ def test_approval_pending_replays_unresolved_requests(server, monkeypatch):
 
 
 def test_approval_received_acknowledges_exact_request(server, monkeypatch):
-    from tools import approval
+    from approval import gate as approval
 
     server._sessions["ui-1"] = {"session_key": "agent-1", "history": []}
     calls = []
@@ -626,7 +573,7 @@ def test_approval_received_acknowledges_exact_request(server, monkeypatch):
 
 
 def test_approval_response_correlates_request_id(server, monkeypatch):
-    from tools import approval
+    from approval import gate as approval
 
     server._sessions["ui-1"] = {"session_key": "agent-1", "history": []}
     calls = []
@@ -651,7 +598,7 @@ def test_approval_response_correlates_request_id(server, monkeypatch):
 def test_approval_respond_falls_back_to_request_id_lookup(server, monkeypatch):
     """A stale live sid must not 4001 an approval answer when the request_id
     resolves to a live session (durable-identity fallback, #91684)."""
-    from tools import approval
+    from approval import gate as approval
 
     live = {"session_key": "agent-live", "history": []}
     server._sessions["ui-live"] = live
@@ -687,7 +634,7 @@ def test_approval_respond_falls_back_to_request_id_lookup(server, monkeypatch):
 
 def test_approval_respond_falls_back_to_stored_session_id(server, monkeypatch):
     """session_id holding a STORED id maps to the live runtime record."""
-    from tools import approval
+    from approval import gate as approval
 
     live = {"session_key": "stored-91684", "history": []}
     server._sessions["ui-stored"] = live
@@ -714,7 +661,7 @@ def test_approval_respond_falls_back_to_stored_session_id(server, monkeypatch):
 
 
 def test_approval_respond_4001_when_nothing_resolves(server, monkeypatch):
-    from tools import approval
+    from approval import gate as approval
 
     monkeypatch.setattr(approval, "list_gateway_approvals", lambda key: [])
     response = server.handle_request(
@@ -734,38 +681,6 @@ def test_approval_respond_4001_when_nothing_resolves(server, monkeypatch):
 
 
 # ── session.resume payload ────────────────────────────────────────────
-
-
-def _messages(rows):
-    """Stored conversation messages whose replay dicts are ``rows``."""
-    return tuple(types.SimpleNamespace(as_openai_message=lambda row=row: dict(row)) for row in rows)
-
-
-def _resume_store(server, monkeypatch, *, row, messages=None, lineage=None, retire=None):
-    """Route ``session.resume``'s launch store to a storage handle double, which is also the handle beside it:
-    ``row(sid)`` is the stored row dict (None when absent); ``messages`` / ``lineage`` / ``retire`` replace
-    the reads the resume makes."""
-
-    def get(sid):
-        found = row(sid)
-        if found is None:
-            return None
-        return types.SimpleNamespace(cwd=found.get("cwd"), git_branch=None, git_repo_root=None,
-                                     as_session_row=lambda: dict(found))
-
-    store = types.SimpleNamespace(
-        sessions=types.SimpleNamespace(get=get, get_by_title=lambda _title: None,
-                                       is_kanban_owned=lambda _sid: False,
-                                       retire_undrained_queue_rows=retire or (lambda _sid: 0)),
-        lineage=lineage or types.SimpleNamespace(resolve_resume_target=lambda sid: sid, tip=lambda sid: sid,
-                                                 ancestor_display_prefix=lambda _sid: ()),
-        messages=messages or types.SimpleNamespace(
-            assert_resume_safe=lambda *_a, **_k: 0, read_conversation=lambda *_a, **_k: (),
-            read_resume_conversations=lambda _sid: types.SimpleNamespace(model=(), display=())))
-    monkeypatch.setattr(server, "_get_db", lambda: store)
-    monkeypatch.setattr(server, "_persistence_beside", lambda db: db)
-    monkeypatch.setattr(server, "_release_persistence", lambda _handle: None)
-    return store
 
 
 def test_session_resume_returns_hydrated_messages(server, monkeypatch):
@@ -802,61 +717,6 @@ def test_session_resume_returns_hydrated_messages(server, monkeypatch):
         {"role": "assistant", "text": "yo", "reasoning": "thoughts"},
         {"role": "tool", "name": "tool", "context": ""},
     ]
-
-
-def test_session_resume_exact_skips_descendant_resolution(server, monkeypatch):
-    seen = []
-
-    class _DB:
-        def get_session(self, sid):
-            return {"id": sid, "message_count": 1}
-
-        def get_session_by_title(self, _title):
-            return None
-
-        def resolve_resume_session_id(self, sid):
-            seen.append(sid)
-            return "unrelated-descendant"
-
-        def get_resume_conversations(self, session_id):
-            history = [{"role": "user", "content": session_id}]
-            return history, history
-
-        def reopen_session(self, _sid):
-            return None
-
-        def get_ancestor_display_prefix(self, _sid):
-            return []
-
-    def resolve_target(sid):
-        seen.append(sid)
-        return "unrelated-descendant"
-
-    stored = _messages([{"role": "user", "content": "selected-child"}])
-    _resume_store(server, monkeypatch, row=lambda sid: {"id": sid, "message_count": 1},
-                  lineage=types.SimpleNamespace(resolve_resume_target=resolve_target,
-                                                tip=resolve_target, ancestor_display_prefix=lambda _sid: ()),
-                  messages=types.SimpleNamespace(assert_resume_safe=lambda *_a, **_k: 0,
-                      read_resume_conversations=lambda _sid: types.SimpleNamespace(model=stored, display=stored)))
-    monkeypatch.setattr(server, "_make_agent", lambda *_args, **_kwargs: object())
-    monkeypatch.setattr(server, "_init_session", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(server, "_session_info", lambda *_args, **_kwargs: {"model": "test/model"})
-
-    response = server.handle_request(
-        {
-            "id": "r-exact",
-            "method": "session.resume",
-            "params": {
-                "session_id": "selected-child",
-                "exact": True,
-                "eager_build": True,
-            },
-        }
-    )
-
-    assert "error" not in response
-    assert response["result"]["resumed"] == "selected-child"
-    assert seen == []
 
 
 def test_session_resume_rejects_runaway_transcript_before_history_load(
@@ -1259,7 +1119,7 @@ def test_sync_session_key_after_compress_reanchors_active_session_lease(
     )
     monkeypatch.setattr(server, "_restart_slash_worker", lambda *_args, **_kwargs: None)
 
-    with patch.dict(sys.modules, {"tools.approval": fake_approval}):
+    with patch.dict(sys.modules, {"approval.gate": fake_approval}):
         server._sync_session_key_after_compress("ui-1", session)
 
     snapshot = active_session_registry_snapshot()
@@ -1963,8 +1823,8 @@ def test_unregister_live_transport_stops_delivery(capture, monkeypatch):
 
 def test_approval_for_a_ws_client_that_never_advertised_settles_the_queue_entry(server, monkeypatch):
     """An undeliverable approval must withdraw its queue entry before waiting (#112548)."""
-    from tools import approval as approval_mod
-    from tools import approval_gateway_wait as wait_mod
+    from approval import gate as approval_mod
+    from approval import gateway_wait as wait_mod
 
     peer = _silent_ws()
     _ws_session(server, "ws-old-approval", peer)

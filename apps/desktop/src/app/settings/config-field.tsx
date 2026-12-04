@@ -1,17 +1,32 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { Input } from '@/components/ui/input'
-import { Textarea } from '@/components/ui/textarea'
 import { useI18n } from '@/i18n'
 import { prettyName } from '@/lib/text'
-import { cn } from '@/lib/utils'
 import type { ConfigFieldSchema } from '@/types/config-field-schema'
 
 import { renderConfigFieldSelect } from './config-field-select'
+import { renderConfigFieldValue } from './config-field-value'
 import { CONTROL_TEXT, FIELD_DESCRIPTIONS, FIELD_LABELS } from './constants'
 import { FallbackModelsField } from './fallback-models-field'
 import { fieldCopyForSchemaKey } from './field-copy'
 import { ListRow, ToggleRow } from './primitives'
+
+interface ConfigFieldProps {
+  schemaKey: string
+  schema: ConfigFieldSchema
+  value: unknown
+  enumOptions?: string[]
+  optionLabels?: Record<string, string>
+  onChange: (value: unknown) => void
+  descriptionExtra?: ReactNode
+  disabled?: boolean
+  placeholder?: string
+  descriptionOverride?: string
+  /** Page-specific title (agent settings name rows as the Figma page draws them). */
+  labelOverride?: string
+  segmented?: boolean
+}
 
 export function parseListFieldDraft(raw: string): string[] {
   return raw
@@ -37,22 +52,16 @@ export function ConfigField({
   onChange,
   descriptionExtra,
   disabled = false,
-  placeholder
-}: {
-  schemaKey: string
-  schema: ConfigFieldSchema
-  value: unknown
-  enumOptions?: string[]
-  optionLabels?: Record<string, string>
-  onChange: (value: unknown) => void
-  descriptionExtra?: ReactNode
-  disabled?: boolean
-  placeholder?: string
-}) {
+  placeholder,
+  descriptionOverride,
+  labelOverride,
+  segmented = false
+}: ConfigFieldProps) {
   const { t } = useI18n()
   const c = t.settings.config
 
   const label =
+    labelOverride ??
     fieldCopyForSchemaKey(t.settings.fieldLabels, schemaKey) ??
     fieldCopyForSchemaKey(FIELD_LABELS, schemaKey) ??
     prettyName(schemaKey.split('.').pop() ?? schemaKey)
@@ -64,6 +73,7 @@ export function ConfigField({
       .replace(/[^\p{L}\p{M}\p{N}]+/gu, '')
 
   const rawDescription = (
+    descriptionOverride ??
     fieldCopyForSchemaKey(t.settings.fieldDescriptions, schemaKey) ??
     fieldCopyForSchemaKey(FIELD_DESCRIPTIONS, schemaKey) ??
     schema.description ??
@@ -76,6 +86,7 @@ export function ConfigField({
     rawDescription && normalizedDesc !== normalize(label) && normalizedDesc !== normalize(schemaKey)
       ? rawDescription
       : undefined
+
   const mergeDescription = schema.plugin_default ? schema.merge_description : undefined
   const fullDescription = [description, mergeDescription].filter(Boolean).join(' ')
 
@@ -129,6 +140,7 @@ export function ConfigField({
   }
 
   const selectOptions = enumOptions ?? (schema.type === 'select' ? (schema.options ?? []).map(String) : undefined)
+
   const selectField = renderConfigFieldSelect({
     copy: c,
     onChange,
@@ -137,80 +149,30 @@ export function ConfigField({
     renderRow: row,
     schema,
     schemaKey,
-    value
+    value,
+    segmented
   })
 
   if (selectField) {
     return selectField
   }
 
-  if (schema.type === 'number') {
-    return row(
-      <Input
-        className={CONTROL_TEXT}
-        onChange={e => {
-          const raw = e.target.value
-          const n = raw === '' ? 0 : Number(raw)
-
-          if (!Number.isNaN(n)) {
-            onChange(n)
-          }
-        }}
-        placeholder={c.notSet}
-        type="number"
-        value={value === undefined || value === null ? '' : String(value)}
-      />
-    )
-  }
-
-  if (schema.type === 'list') {
-    return row(
+  return renderConfigFieldValue({
+    listField: (
       <ListField
         disabled={disabled}
         onChange={onChange}
         placeholder={placeholder ?? c.commaSeparated}
         value={value}
       />
-    )
-  }
-
-  if (typeof value === 'object' && value !== null) {
-    return wideRow(
-      <Textarea
-        className={cn('min-h-28 resize-y bg-background font-mono', CONTROL_TEXT)}
-        onChange={e => {
-          try {
-            onChange(JSON.parse(e.target.value))
-          } catch {
-            /* keep last valid */
-          }
-        }}
-        placeholder={c.notSet}
-        spellCheck={false}
-        value={JSON.stringify(value, null, 2)}
-      />
-    )
-  }
-
-  const isLong = schema.type === 'text' || String(value ?? '').length > 100
-
-  return isLong
-    ? wideRow(
-        <Textarea
-          className={cn('min-h-24 resize-y bg-background', CONTROL_TEXT)}
-          onChange={e => onChange(e.target.value)}
-          placeholder={c.notSet}
-          value={String(value ?? '')}
-        />
-      )
-    : row(
-        <Input
-          className={CONTROL_TEXT}
-          onChange={e => onChange(e.target.value)}
-          placeholder={c.notSet}
-          value={String(value ?? '')}
-        />
-      )
+    ),
+    notSetLabel: c.notSet,
+    onChange,
+    renderRow: row,
+    renderWideRow: wideRow,
+    schema,
+    value,
+  })
 }
 
 function ListField({

@@ -11,7 +11,7 @@ from unittest.mock import patch
 import hermes_yaml as yaml
 
 from tools.delegate_tool_options import _profile_default_model, _provider_credentials
-from tools.delegate_tool_routes import TaskRoute
+from agent.subagents.routes import TaskRoute
 from tools.delegate_tool_validation import _catalog_verdict, resolve_task_options, resolve_task_routes
 
 
@@ -148,7 +148,7 @@ def test_runtime_profile_scope_selects_real_alias_credentials_and_resets_scope(t
 
 
 def test_dispatch_reports_unverified_model_pair_and_runs_exact_route(tmp_path, monkeypatch):
-    from tools.delegate_tool import _routes_for
+    from agent.subagents.spawn import _routes_for
     from tools.delegate_tool_validation import _catalog_verdict
 
     root = tmp_path / "os" / "hermes-test-home"
@@ -181,7 +181,7 @@ def test_dispatch_reports_unverified_model_pair_and_runs_exact_route(tmp_path, m
 
 
 def test_dispatch_preserves_unverified_reasoning_none_in_route_and_policy(tmp_path, monkeypatch):
-    from tools.delegate_tool import _routes_for
+    from agent.subagents.spawn import _routes_for
 
     root = tmp_path / "os" / "hermes-test-home"
     root.mkdir(parents=True)
@@ -201,7 +201,7 @@ def test_dispatch_preserves_unverified_reasoning_none_in_route_and_policy(tmp_pa
         model, provider, base_url, api_key = "switched-model", "custom", endpoint, "fixture-parent-key"
         reasoning_config = {"enabled": True, "effort": "medium"}
 
-    from tools.delegate_tool_routes import TaskRoute
+    from agent.subagents.routes import TaskRoute
     tasks = [{"goal": "disable unknown reasoning", "reasoning_effort": "none"}]
     base = TaskRoute({"model": "saved-model", "provider": "custom", "base_url": endpoint,
                       "api_key": "fixture-parent-key", "api_mode": "chat_completions"}, {})
@@ -218,7 +218,7 @@ def test_dispatch_preserves_unverified_reasoning_none_in_route_and_policy(tmp_pa
 
 
 def test_profile_only_pin_carries_requested_and_resolved_route_report(tmp_path, monkeypatch):
-    from tools.delegate_tool_routes import TaskRoute
+    from agent.subagents.routes import TaskRoute
 
     root = tmp_path / "os" / "hermes-test-home"
     root.mkdir(parents=True)
@@ -331,20 +331,39 @@ def test_delegate_task_runs_real_profile_child_on_loopback_and_reports_exact_pin
         (root / "profiles").mkdir(parents=True)
         coder = root / "profiles" / "coder"
         coder.mkdir(parents=True)
-        search_skill = root / "skills" / "search"
-        search_skill.mkdir(parents=True)
-        (search_skill / "SKILL.md").write_text(
-            "---\nname: search\ndescription: real selected-profile launch fixture\n---\n"
-            "Search skill fixture for delegated preload policy.\n",
+        parent_workspace = tmp_path / "parent-workspace"
+        target_workspace = tmp_path / "target-workspace"
+        parent_workspace.mkdir()
+        target_workspace.mkdir()
+        (parent_workspace / ".git").mkdir()
+        (target_workspace / ".git").mkdir()
+        (parent_workspace / "AGENTS.md").write_text("PARENT-WORKSPACE-CONTEXT-MARKER\n", encoding="utf-8")
+        (target_workspace / "AGENTS.md").write_text("TARGET-WORKSPACE-CONTEXT-MARKER\n", encoding="utf-8")
+        parent_skill = parent_workspace / ".hermes" / "skills" / "search"
+        target_skill = target_workspace / ".hermes" / "skills" / "search"
+        parent_skill.mkdir(parents=True)
+        target_skill.mkdir(parents=True)
+        (parent_skill / "SKILL.md").write_text(
+            "---\nname: search\ndescription: parent-workspace launch fixture\n---\n"
+            "PARENT-PROJECT-SKILL-CONTENT\n",
+            encoding="utf-8",
+        )
+        (target_skill / "SKILL.md").write_text(
+            "---\nname: search\ndescription: target-workspace launch fixture\n---\n"
+            "TARGET-PROJECT-SKILL-CONTENT\n",
             encoding="utf-8",
         )
         endpoint = f"http://127.0.0.1:{server.server_port}/v1"
         launch_config = {"model": {"provider": "custom", "default": "launch-saved-model", "base_url": endpoint,
                                    "key_env": "LAUNCH_PROFILE_KEY"},
                          "tools": {"tool_search": {"enabled": "on", "defer": ["todo_list"]}},
+                         "terminal": {"cwd": str(parent_workspace)},
+                         "skills": {"trusted_project_dirs": [str(parent_workspace)]},
                          "delegation": {"fallback_providers": [{"provider": "custom", "model": "launch-fallback"}]}}
         coder_config = {"model": {"provider": "custom", "default": "coder-inference-model", "base_url": endpoint,
-                                  "key_env": "CODER_PROFILE_KEY"}}
+                                  "key_env": "CODER_PROFILE_KEY"},
+                        "terminal": {"cwd": str(target_workspace)},
+                        "skills": {"trusted_project_dirs": [str(parent_workspace), str(target_workspace)]}}
         (root / "config.yaml").write_text(yaml.safe_dump(launch_config), encoding="utf-8")
         (root / ".env").write_text("LAUNCH_PROFILE_KEY=launch-config-key\n", encoding="utf-8")
         (coder / "config.yaml").write_text(yaml.safe_dump(coder_config), encoding="utf-8")
@@ -353,15 +372,16 @@ def test_delegate_task_runs_real_profile_child_on_loopback_and_reports_exact_pin
         launch_config_bytes = (root / "config.yaml").read_bytes()
         monkeypatch.setenv("HOME", str(host_home))
         monkeypatch.setenv("HERMES_HOME", str(root))
+        monkeypatch.setenv("TERMINAL_CWD", str(parent_workspace))
         monkeypatch.setenv("LAUNCH_PROFILE_KEY", "launch-process-key")
         monkeypatch.setenv("CODER_PROFILE_KEY", "launch-process-key-must-not-leak")
-        from tools.delegate_tool import delegate_task as real_delegate_task
+        from agent.subagents.spawn import delegate_task as real_delegate_task
         monkeypatch.setattr("hermes_cli.profiles.profile_exists", lambda name: name == "coder")
         monkeypatch.setattr("hermes_cli.profiles.get_profile_dir", lambda name: coder)
-        monkeypatch.setattr("tools.delegate_tool_config._load_config", lambda: launch_config["delegation"])
-        import tools.delegate_tool_config as delegation_config
+        monkeypatch.setattr("agent.subagents.config._load_config", lambda: launch_config["delegation"])
+        import agent.subagents.config as delegation_config
         monkeypatch.setattr(delegation_config, "_load_config", lambda: launch_config["delegation"])
-        monkeypatch.setattr("tools.delegate_tool._create_isolated_worktree", lambda *a, **k: None, raising=False)
+        monkeypatch.setattr("agent.subagents.spawn._create_isolated_worktree", lambda *a, **k: None, raising=False)
         db = SessionDB(db_path=get_hermes_home() / "state.db")
         parent = AIAgent(api_key="launch-parent-key", base_url=endpoint, provider="custom", api_mode="chat_completions",
                          model="launch-switched-model", platform="cli", quiet_mode=True,
@@ -369,6 +389,11 @@ def test_delegate_task_runs_real_profile_child_on_loopback_and_reports_exact_pin
                          enabled_toolsets=["delegation", "todo"], session_id="s1-loopback-parent", session_db=db)
         agents.append(parent)
         parent._ensure_db_session()
+        from agent.subagents.progress import _resolve_workspace_hint
+        from agent.subagents.routes import delegated_profile_scope
+        with delegated_profile_scope(root):
+            expected_workspace = _resolve_workspace_hint(parent)
+        assert expected_workspace == str(parent_workspace)
         # A malformed sibling is refused in preflight; valid siblings use actual AIAgents.
         from agent import agent_init
         real_load_tools = agent_init._load_tools
@@ -381,7 +406,7 @@ def test_delegate_task_runs_real_profile_child_on_loopback_and_reports_exact_pin
             {"goal": "skills-only policy probe", "skills": ["search"]},
         ]
         options, option_errors = resolve_task_options(tasks)
-        from tools.delegate_tool_routes import route_for_config
+        from agent.subagents.routes import route_for_config
         baseline_route = route_for_config(launch_config["delegation"], parent)
         (launch_route,) = resolve_task_routes(tasks[:1], launch_config["delegation"], parent,
                                               [baseline_route], options[:1], option_errors[:1])
@@ -435,8 +460,34 @@ def test_delegate_task_runs_real_profile_child_on_loopback_and_reports_exact_pin
             assert child_for_policy._delegation_launch_policy.route == policy.route
         assert early_policy.profile_home == str(coder)
         assert child._delegate_profile_home == str(coder)
-        from tools.delegate_tool_progress import _resolve_workspace_hint
-        assert early_policy.workspace == _resolve_workspace_hint(parent)
+        assert early_policy.workspace == expected_workspace
+        skills_child, skills_policy = next(
+            (agent, policy) for agent, policy in observed_launch if policy.skills == ("search",)
+        )
+        assert skills_policy.workspace == expected_workspace
+        assert skills_child._delegation_launch_policy.workspace == expected_workspace
+        assert f"WORKSPACE PATH:\n{expected_workspace}\n" in skills_child.ephemeral_system_prompt
+        assert "PARENT-WORKSPACE-CONTEXT-MARKER" in skills_child.ephemeral_system_prompt
+        assert "TARGET-WORKSPACE-CONTEXT-MARKER" not in skills_child.ephemeral_system_prompt
+        assert skills_child._delegation_preloaded_skill_names == ("search",)
+        assert "PARENT-PROJECT-SKILL-CONTENT" in skills_child._delegation_preloaded_prompt
+        assert "TARGET-PROJECT-SKILL-CONTENT" not in skills_child._delegation_preloaded_prompt
+        assert skills_child._delegation_launch_policy.skill_preflight_snapshot == skills_policy.skill_preflight_snapshot
+        from agent.delegation_launch import DelegationLaunchPolicy
+        from agent.subagents.results import _build_child_preserving_parent_tools
+        no_workspace_child = _build_child_preserving_parent_tools(
+            task_index=99, goal="preserve an explicit missing-workspace snapshot", context=None, toolsets=None,
+            model="coder-inference-model", max_iterations=2, task_count=1, parent_agent=parent,
+            override_provider="custom", override_base_url=endpoint, override_api_key="coder-config-key",
+            override_api_mode="chat_completions", routing_cfg=launch_config["delegation"], profile_home=coder,
+            launch_policy=DelegationLaunchPolicy(
+                profile_home=str(coder), workspace=None, workspace_snapshot_set=True,
+            ),
+        )
+        agents.append(no_workspace_child)
+        assert no_workspace_child._delegation_launch_policy.workspace is None
+        assert "WORKSPACE PATH:" not in no_workspace_child.ephemeral_system_prompt
+        assert expected_workspace not in no_workspace_child.ephemeral_system_prompt
         assert early_policy.parent_tool_grant is not None
         assert early_policy.diagnostics
         assert child._strict_reasoning_effort is True
@@ -484,7 +535,7 @@ def test_delegate_task_provider_only_uses_profile_saved_alias_in_real_child(tmp_
     from hermes_cli.config import load_config_readonly
     from hermes_state import SessionDB
     from run_agent import AIAgent
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     requests = []
 
@@ -557,8 +608,8 @@ def test_delegate_task_provider_only_uses_profile_saved_alias_in_real_child(tmp_
         monkeypatch.setenv("HERMES_HOME", str(root))
         monkeypatch.delenv("MISSING_OLD_ALIAS_KEY", raising=False)
         monkeypatch.delenv("TARGET_RELAY_KEY", raising=False)
-        monkeypatch.setattr("tools.delegate_tool_config._load_config", lambda: {"max_iterations": 2, "fallback_providers": []})
-        import tools.delegate_tool_config as delegation_config
+        monkeypatch.setattr("agent.subagents.config._load_config", lambda: {"max_iterations": 2, "fallback_providers": []})
+        import agent.subagents.config as delegation_config
         monkeypatch.setattr(delegation_config, "_load_config", lambda: {"max_iterations": 2, "fallback_providers": []})
 
         db = SessionDB(db_path=get_hermes_home() / "state.db")
@@ -602,7 +653,7 @@ def test_delegate_task_explicit_model_provider_uses_profile_credentials_in_real_
     from hermes_cli.config import load_config_readonly
     from hermes_state import SessionDB
     from run_agent import AIAgent
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     requests = []
 
@@ -697,9 +748,9 @@ def test_delegate_task_explicit_model_provider_uses_profile_credentials_in_real_
             return resolve_runtime_provider_impl(**kwargs)
 
         monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", observe_provider_resolution)
-        monkeypatch.setattr("model_tools._active_model_config", lambda: (None, {}))
-        monkeypatch.setattr("tools.delegate_tool_config._load_config", lambda: {"max_iterations": 2, "fallback_providers": []})
-        import tools.delegate_tool_config as delegation_config
+        monkeypatch.setattr("tools.deferral._active_model_config", lambda: (None, {}))
+        monkeypatch.setattr("agent.subagents.config._load_config", lambda: {"max_iterations": 2, "fallback_providers": []})
+        import agent.subagents.config as delegation_config
         monkeypatch.setattr(delegation_config, "_load_config", lambda: {"max_iterations": 2, "fallback_providers": []})
 
         db = SessionDB(db_path=get_hermes_home() / "state.db")
@@ -774,7 +825,7 @@ def test_delegate_task_model_only_keeps_selected_profile_baseline_provider(tmp_p
     from hermes_cli.config import load_config_readonly
     from hermes_state import SessionDB
     from run_agent import AIAgent
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     requests = []
 
@@ -835,8 +886,8 @@ def test_delegate_task_model_only_keeps_selected_profile_baseline_provider(tmp_p
         monkeypatch.setenv("HOME", str(host_home))
         monkeypatch.setenv("HERMES_HOME", str(root))
         monkeypatch.delenv("STEADY_PROFILE_KEY", raising=False)
-        monkeypatch.setattr("tools.delegate_tool_config._load_config", lambda: {"max_iterations": 2, "fallback_providers": []})
-        import tools.delegate_tool_config as delegation_config
+        monkeypatch.setattr("agent.subagents.config._load_config", lambda: {"max_iterations": 2, "fallback_providers": []})
+        import agent.subagents.config as delegation_config
         monkeypatch.setattr(delegation_config, "_load_config", lambda: {"max_iterations": 2, "fallback_providers": []})
 
         db = SessionDB(db_path=get_hermes_home() / "state.db")
@@ -881,7 +932,7 @@ def _schema_task_props(definition):
 
 
 def _schema_recorded(monkeypatch):
-    from tools import delegate_tool as dt
+    from agent.subagents import spawn as dt
     import types
 
     built = []
@@ -930,7 +981,7 @@ def _temporary_schema_backend(tmp_path, monkeypatch, *, name, plugin_source):
 
 
 def test_incompatible_core_schema_is_visible_and_refuses_public_spawn(tmp_path, monkeypatch):
-    from tools.delegate_tool import DELEGATE_TASK_SCHEMA, delegate_task
+    from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA, delegate_task
 
     built = _schema_recorded(monkeypatch)
     fields = ("profile", "model", "provider", "reasoning_effort", "system_prompt", "system_prompt_mode", "tools", "skills")
@@ -971,7 +1022,7 @@ def register(ctx): ctx.register_delegation_provider(Collision())
 
 def test_compatible_core_declaration_and_nonconflicting_backend_param_still_route(
         tmp_path, monkeypatch):
-    from tools.delegate_tool import DELEGATE_TASK_SCHEMA, delegate_task
+    from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA, delegate_task
 
     built = _schema_recorded(monkeypatch)
     plugin_source = '''
@@ -981,7 +1032,7 @@ class Compatible(DelegationProvider):
     @property
     def name(self): return "schema-compatible"
     def task_parameters(self, config):
-        from tools.delegate_tool import DELEGATE_TASK_SCHEMA
+        from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA
         core = DELEGATE_TASK_SCHEMA["parameters"]["properties"]["tasks"]["items"]["properties"]
         return {"model": core["model"], "option": {"type": "string", "enum": ["fast"]}}
     def route_task(self, task, config):
@@ -1048,7 +1099,7 @@ def test_catalog_explicit_rejection_is_refused_and_unreachable_is_unverified():
 
 
 def test_profile_route_owns_credential_reasoning_and_fallback(monkeypatch, tmp_path):
-    from tools.delegate_tool_routes import TaskRoute
+    from agent.subagents.routes import TaskRoute
     from tools.delegate_tool_validation import resolve_task_options, resolve_task_routes
     profile = tmp_path / "profiles" / "coder"
     profile.mkdir(parents=True)
@@ -1078,7 +1129,7 @@ def test_profile_route_owns_credential_reasoning_and_fallback(monkeypatch, tmp_p
 
 
 def test_reasoning_none_parser_and_schema_agree():
-    from tools.delegate_tool import DELEGATE_TASK_SCHEMA
+    from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA
     from tools.delegate_tool_options import TaskRouteOptions
     from hermes_constants import VALID_REASONING_EFFORTS
     assert {"none", *VALID_REASONING_EFFORTS}.issuperset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"})
@@ -1093,7 +1144,7 @@ def test_public_unknown_task_keys_are_refused_on_internal_credentials_route(tmp_
     from hermes_state import SessionDB
     from run_agent import AIAgent
     from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     with FakeLLMServer([Text("child finished")], api_key="internal-loopback-key") as server:
         home = tmp_path / "hermes-test-home"
@@ -1131,7 +1182,7 @@ def test_public_delegate_refuses_null_and_value_unknown_keys_default_and_interna
     from hermes_state import SessionDB
     from run_agent import AIAgent
     from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     with FakeLLMServer([Text("child finished")], api_key="parent-loopback-key") as server:
         home = tmp_path / "hermes-test-home"
@@ -1182,7 +1233,7 @@ def test_raw_route_fields_are_refused_before_default_and_internal_child_inferenc
     from hermes_state import SessionDB
     from run_agent import AIAgent
     from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     raw_fields = ("api_key", "base_url", "api_mode")
     sentinels = {name: f"SYNTHETIC-RAW-{name}-NEVER-LOG" for name in raw_fields}

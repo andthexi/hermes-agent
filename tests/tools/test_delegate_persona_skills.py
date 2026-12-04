@@ -69,7 +69,7 @@ def test_task_persona_parser_preserves_supplied_bytes_and_defaults_to_replace():
 
 
 def test_persona_transport_preflight_uses_the_selected_route_transport():
-    from tools.delegate_tool_routes import TaskRoute
+    from agent.subagents.routes import TaskRoute
     from tools.delegate_tool_validation import _resolve_task_reasoning
 
     option, error = TaskRouteOptions.parse(
@@ -92,7 +92,7 @@ def test_codex_app_server_refuses_exact_grant_and_inherited_ceiling_before_start
     from types import SimpleNamespace
     from agent.delegation_launch import DelegationLaunchPolicy
     from tools.delegate_tool_options import TaskRouteOptions
-    from tools.delegate_tool_routes import TaskRoute
+    from agent.subagents.routes import TaskRoute
     from tools.delegate_tool_validation import _apply_task_route_options
 
     app_server_route = TaskRoute({
@@ -225,8 +225,8 @@ def test_actual_delegated_child_sends_exact_persona_and_workspace_on_loopback(tm
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("HERMES_HOME", str(home))
         monkeypatch.setenv("TERMINAL_CWD", str(workspace))
-        monkeypatch.setattr("tools.delegate_tool_config._load_config", dict)
-        import tools.delegate_tool_config as delegation_config
+        monkeypatch.setattr("agent.subagents.config._load_config", dict)
+        import agent.subagents.config as delegation_config
         monkeypatch.setattr(delegation_config, "_load_config", dict)
         db = SessionDB(db_path=get_hermes_home() / "state.db")
         endpoint = f"http://127.0.0.1:{server.server_port}/v1"
@@ -238,7 +238,7 @@ def test_actual_delegated_child_sends_exact_persona_and_workspace_on_loopback(tm
         agents.append(parent)
         parent._ensure_db_session()
 
-        from tools.delegate_tool import _build_child_agent
+        from agent.subagents.spawn import _build_child_agent
         from tools.delegate_tool_options import TaskRouteOptions
         from agent.delegation_launch import DelegationLaunchPolicy
         supplied = " \nexact raw persona\n\nwith code `x`  \n"
@@ -314,7 +314,7 @@ def test_actual_delegated_child_sends_exact_persona_and_workspace_on_loopback(tm
                        {"goal": "default user goal", "context": "default context"},
                        {"goal": "profile skill preload user goal", "profile": "coder",
                         "skills": ["profile-preload"], "context": "skill preload context"}]
-        from tools.delegate_tool import delegate_task
+        from agent.subagents.spawn import delegate_task
         parent_prompt_bytes = parent._build_system_prompt().encode("utf-8")
         parent_tools_bytes = json.dumps(parent.tools, sort_keys=True, separators=(",", ":")).encode("utf-8")
         route_output = json.loads(delegate_task(tasks=route_tasks, parent_agent=parent))
@@ -324,7 +324,7 @@ def test_actual_delegated_child_sends_exact_persona_and_workspace_on_loopback(tm
             "completed", "error", "completed", "completed", "completed"]
         assert route_output["results"][1]["api_calls"] == 0
         assert "absent-skill" in route_output["results"][1]["error"]
-        from tools.delegate_tool_progress import child_task_message
+        from agent.subagents.progress import child_task_message
         route_requests = {
             task["goal"]: request
             for task in route_tasks for request in requests
@@ -519,6 +519,7 @@ def test_preload_preserves_canonical_errors_and_valid_siblings(tmp_path, monkeyp
 def test_registered_plugin_skill_reads_without_discovery_or_activation(tmp_path, monkeypatch):
     import json
     from hermes_cli import plugins
+    from hermes_constants import hermes_home_key
     from tools import skills_tool
 
     root = tmp_path / "profile"
@@ -532,7 +533,7 @@ def test_registered_plugin_skill_reads_without_discovery_or_activation(tmp_path,
     (root / "config.yaml").write_text("plugins:\n  enabled: [sample-plugin]\n  disabled: []\nskills:\n  disabled: []\n", encoding="utf-8")
 
     manager = plugins.PluginManager(scope_key=root)
-    monkeypatch.setitem(plugins._plugin_managers_by_home, root.resolve(), manager)
+    monkeypatch.setitem(plugins._plugin_managers_by_home, hermes_home_key(root), manager)
     manager._plugin_skills["sample-plugin:guide"] = {
         "path": skill_md, "plugin": "sample-plugin", "plugin_key": "sample-plugin",
         "plugin_name": "sample-plugin", "portable": False, "bare_name": "guide",
@@ -564,6 +565,7 @@ def test_registered_plugin_skill_reads_without_discovery_or_activation(tmp_path,
 
 def test_registered_plugin_disabled_and_unreadable_reads_fail_closed(tmp_path, monkeypatch):
     from hermes_cli import plugins
+    from hermes_constants import hermes_home_key
     from tools import skills_tool
     import pytest
 
@@ -575,7 +577,7 @@ def test_registered_plugin_disabled_and_unreadable_reads_fail_closed(tmp_path, m
     monkeypatch.setenv("HERMES_HOME", str(root))
     (root / "config.yaml").write_text("plugins:\n  enabled: [sample-plugin]\n  disabled: []\nskills:\n  disabled: [sample-plugin:guide]\n", encoding="utf-8")
     manager = plugins.PluginManager(scope_key=root)
-    monkeypatch.setitem(plugins._plugin_managers_by_home, root.resolve(), manager)
+    monkeypatch.setitem(plugins._plugin_managers_by_home, hermes_home_key(root), manager)
     manager._plugin_skills["sample-plugin:guide"] = {
         "path": skill_md, "plugin": "sample-plugin", "plugin_key": "sample-plugin",
         "plugin_name": "sample-plugin", "portable": False, "bare_name": "guide",

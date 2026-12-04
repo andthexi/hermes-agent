@@ -131,9 +131,9 @@ def test_omitted_target_picks_the_preview_only_without_a_managed_page(home, monk
     """Desktop sessions with drive_preview (eager or behind tool_call) and no managed browser page fill
     the in-app browser; a session that opened a page with browser_exec, OR whose live page is owned by a
     plugin backend (e.g. Camofox), keeps filling that page."""
-    from agent import tool_executor
+    from agent.tool_executor import execution as tool_executor
     from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
-    from tools import browser_session
+    from browser import session as browser_session
 
     managed = []
     monkeypatch.setattr(browser_vault_tool, "_fenced_page_op", lambda tid, _op: managed.append(tid) or "{}")

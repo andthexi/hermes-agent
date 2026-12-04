@@ -11,7 +11,7 @@ def test_public_exact_grant_cannot_admit_tool_appearing_after_parent_surface_fre
     from hermes_state import SessionDB
     from run_agent import AIAgent
     from tests.fakes.fake_llm_provider import FakeLLMServer, Text
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
     from tools.registry import invalidate_check_fn_cache, registry
 
     available = {"web_search": False, "web_extract": True}
@@ -53,7 +53,7 @@ def test_public_exact_grant_cannot_admit_tool_appearing_after_parent_surface_fre
             import model_tools
             refreshed = model_tools.get_tool_definitions(
                 enabled_toolsets=parent.enabled_toolsets, disabled_toolsets=parent.disabled_toolsets,
-                quiet_mode=True, skip_tool_search_assembly=True, update_last_resolved_tool_names=False,
+                quiet_mode=True, skip_tool_search_assembly=True,
             )
             assert {"web_search", "web_extract"}.issubset(
                 {item["function"]["name"] for item in refreshed})
@@ -90,7 +90,7 @@ def test_unrestricted_parent_can_delegate_visible_plugin_with_search_off(tmp_pat
     from hermes_state import SessionDB
     from run_agent import AIAgent
     from tests.fakes.fake_llm_provider import FakeLLMServer, Text
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
     from tools.registry import invalidate_check_fn_cache, registry
 
     visible = "parent_surface_plugin"
@@ -161,8 +161,8 @@ def test_typed_parent_store_pins_permission_home_across_foreign_profile_scope(tm
     import hermes_yaml as yaml
     from persistence_assembly import open_persistence, profile_scope
     from run_agent import AIAgent
-    from tools.delegate_tool_routes import delegated_profile_scope
-    from tools.delegate_tool_validation import _parent_profile_home, _parent_tool_grant
+    from agent.subagents.routes import delegated_profile_scope, parent_profile_home
+    from tools.delegate_tool_validation import _parent_tool_grant
 
     home, foreign = tmp_path / "owner", tmp_path / "foreign"
     home.mkdir()
@@ -186,7 +186,7 @@ def test_typed_parent_store_pins_permission_home_across_foreign_profile_scope(tm
                          platform="cli", quiet_mode=True, skip_context_files=True, skip_memory=True)
         assert "read_file" in parent.valid_tool_names
         with delegated_profile_scope(foreign):
-            assert _parent_profile_home(parent) == home
+            assert parent_profile_home(parent) == home
             grant = _parent_tool_grant(parent)
         assert grant is not None and "read_file" in grant and "terminal" not in grant
     finally:

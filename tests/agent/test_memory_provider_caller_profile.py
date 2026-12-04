@@ -14,7 +14,7 @@ from agent.inline_tool_executors import resolve_invoke_tool_executor
 from agent.memory_manager import MemoryManager
 from agent.memory_provider import MemoryProvider, ctx_bound
 from agent.secret_scope import is_multiplex_active
-from agent.tool_executor import _resolve_sequential_dispatch, _ToolCallRef
+from agent.tool_executor.execution import _resolve_sequential_dispatch, _ToolCallRef
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
 _TOOL = "pw_remember"

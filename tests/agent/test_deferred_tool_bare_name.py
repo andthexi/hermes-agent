@@ -45,7 +45,7 @@ def test_real_name_is_rewritten_into_the_bridge_call(name, arguments, expected, 
     replay from the ordered native sidecars, replay it under the bridge name too."""
     from agent.anthropic_message_convert import _convert_assistant_message
     from agent.bedrock_adapter import _assistant_blocks
-    from agent.tool_executor import _parse_tool_call
+    from agent.tool_executor.execution import _parse_tool_call
 
     provider_data = {
         "anthropic_content_blocks": [{"type": "thinking", "thinking": "poll it", "signature": "sig"},

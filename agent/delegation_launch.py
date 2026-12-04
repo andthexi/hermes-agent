@@ -21,7 +21,10 @@ def _freeze(value: Any) -> Any:
 
 @dataclass(frozen=True, slots=True)
 class DelegationLaunchPolicy:
-    """Launch-local options with frozen model-facing input containers."""
+    """Launch-local options with frozen model-facing input containers.
+
+    ``workspace_snapshot_set`` distinguishes an intentional ``None`` from a workspace not yet resolved.
+    """
 
     route: TaskRouteOptions = field(default_factory=TaskRouteOptions)
     profile: str | None = None
@@ -37,6 +40,7 @@ class DelegationLaunchPolicy:
     reason: str | None = None
     profile_home: str | None = None
     workspace: str | None = None
+    workspace_snapshot_set: bool = False
     parent_tool_grant: tuple[str, ...] | None = None
     admitted_tool_names: tuple[str, ...] | None = None
     identity_snapshot: str | None = None
@@ -223,7 +227,7 @@ def exact_tool_surface(agent: Any, raw_definitions: list[dict[str, Any]]) -> lis
         direct.append(item)
     if not ceiling & BRIDGE_TOOL_NAMES:
         return direct
-    from tools.tool_search import assemble_tool_defs, load_config_readonly
+    from tools.deferral import assemble_tool_defs, load_config_readonly
     config = load_config_readonly()
     if config.enabled == "off":
         return direct
@@ -276,23 +280,22 @@ def narrow_tool_surface(agent: Any, tool_defs: list | None = None) -> set[str] |
 def initialize_agent_tool_surface(agent: Any, enabled_toolsets: list[str] | None,
                                   disabled_toolsets: list[str] | None) -> None:
     """Publish the permission-aware startup surface for strict children."""
-    import model_tools
-    from toolsets import agent_tool_surface
+    from tools.schemas import get_tool_definitions
+    from tools.toolsets import agent_tool_surface
 
     ceiling = effective_tool_ceiling(agent)
     if ceiling is None:
-        agent.tools = agent_tool_surface(agent, model_tools.get_tool_definitions(
+        agent.tools = agent_tool_surface(agent, get_tool_definitions(
             enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
             quiet_mode=agent.quiet_mode) or [])
         return
     args = {"enabled_toolsets": enabled_toolsets, "disabled_toolsets": disabled_toolsets,
-            "quiet_mode": True, "skip_tool_search_assembly": True,
-            "update_last_resolved_tool_names": False}
+            "quiet_mode": True, "skip_tool_search_assembly": True}
     agent._tool_exact_startup_names = set(ceiling)
-    raw = model_tools.get_tool_definitions(**args) or []
+    raw = get_tool_definitions(**args) or []
     surface = exact_tool_surface(agent, raw) or []
     if ceiling & {"tool_search", "tool_describe", "tool_call"}:
-        from tools.tool_search import ToolSearchConfig, assemble_tool_defs
+        from tools.deferral import ToolSearchConfig, assemble_tool_defs
         raw_grant = [item for item in raw if item.get("function", {}).get("name") in ceiling
                      and item.get("function", {}).get("name") not in {"tool_search", "tool_describe", "tool_call"}]
         bridge_defs = assemble_tool_defs(raw_grant,

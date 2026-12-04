@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 def test_exact_context_tool_scope_guards_registry_dispatch_and_resets():
     from tools.registry import registry
-    from tools.thread_context import exact_tool_scope, current_exact_tool_scope
+    from tools.context import exact_tool_scope, current_exact_tool_scope
     import model_tools
 
     name = "exact_scope_fixture_tool"
@@ -46,7 +46,7 @@ def test_exact_public_dispatch_rejects_ungranted_literal_before_legacy_alias():
     import json
 
     from tools.registry import registry
-    from tools.thread_context import exact_tool_scope
+    from tools.context import exact_tool_scope
     import model_tools
 
     name = "process_manage"
@@ -154,7 +154,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 
 def test_exact_context_scopes_propagate_intersect_and_reset_on_reused_executor():
-    from tools.thread_context import current_exact_tool_scope, exact_tool_scope, propagate_context_to_thread
+    from tools.context import current_exact_tool_scope, exact_tool_scope, propagate_context_to_thread
 
     barrier = Event()
     entered = Event()
@@ -193,7 +193,7 @@ def test_exact_context_scopes_propagate_intersect_and_reset_on_reused_executor()
 
 
 def test_exact_scope_resets_after_callback_exception():
-    from tools.thread_context import current_exact_tool_scope, exact_tool_scope, propagate_context_to_thread
+    from tools.context import current_exact_tool_scope, exact_tool_scope, propagate_context_to_thread
 
     def fail():
         assert current_exact_tool_scope() == frozenset({"read_file"})
@@ -216,7 +216,7 @@ def test_exact_scope_resets_after_callback_exception():
 def test_public_connector_batch_applies_exact_grants_per_entry(monkeypatch):
     import model_tools
     from tools.connectors.gateway import bridge, config
-    from tools.thread_context import current_exact_tool_scope, exact_tool_scope
+    from tools.context import current_exact_tool_scope, exact_tool_scope
     from tools.registry import invalidate_check_fn_cache
 
     allowed = "connectors__gmail__FETCH_EMAILS"
@@ -294,7 +294,7 @@ def test_public_mcp_bridge_search_describe_invoke_use_exact_registered_grants(tm
             ),
         )
         assert set(agent.valid_tool_names) == {allowed_name, "tool_search", "tool_describe", "tool_call"}
-        from tools.thread_context import exact_tool_scope
+        from tools.context import exact_tool_scope
         import model_tools
         with exact_tool_scope(grant):
             search = json.loads(model_tools.handle_function_call(
@@ -310,7 +310,7 @@ def test_public_mcp_bridge_search_describe_invoke_use_exact_registered_grants(tm
             denied = json.loads(model_tools.handle_function_call(
                 "tool_call", {"name": denied_name, "arguments": {"value": "no"}},
                 task_id="bridge-denied", enabled_toolsets=["mcp-bridge-boundary"]))
-            assert "outside this task's exact tool grant" in denied["error"]
+            assert "outside this child's exact tool grant" in denied["error"]
             allowed = json.loads(model_tools.handle_function_call(
                 "tool_call", {"name": allowed_name, "arguments": {"value": "yes"}},
                 task_id="bridge-allowed", enabled_toolsets=["mcp-bridge-boundary"]))
@@ -573,7 +573,7 @@ def test_empty_child_mixed_protocol_and_refresh_compatibility(tmp_path, monkeypa
 
         monkeypatch.setattr(agent_init, "_inject_context_engine_tools", inject_context_tools)
         monkeypatch.setattr(agent_init, "_snapshot_primary_runtime", snapshot_primary_runtime)
-        from agent import tool_executor
+        from agent.tool_executor import execution as tool_executor
         from agent import delegation_launch
         original_enforce = delegation_launch.enforce_tool_ceiling
 
@@ -619,7 +619,7 @@ def test_empty_child_mixed_protocol_and_refresh_compatibility(tmp_path, monkeypa
             return committed
 
         monkeypatch.setattr(tool_executor, "_commit_tool_result", capture_protocol_result)
-        from tools.delegate_tool import delegate_task
+        from agent.subagents.spawn import delegate_task
 
         output = json.loads(delegate_task(tasks=[
             {"goal": "complete with no tools", "tools": []},
@@ -704,11 +704,11 @@ def test_empty_child_mixed_protocol_and_refresh_compatibility(tmp_path, monkeypa
         assert not (tmp_path / "protocol-effect").exists()
         assert staged_before_effect and all(staged_before_effect)
 
-        from tools.mcp_tool_agent import refresh_agent_mcp_tools
+        from agent.tool_snapshot import refresh_agent_mcp_tools
         original_tools = list(read_child.tools)
         original_names = set(read_child.valid_tool_names)
-        import model_tools
-        monkeypatch.setattr(model_tools, "get_tool_definitions", lambda **kwargs: [
+        from tools import schemas
+        monkeypatch.setattr(schemas, "get_tool_definitions", lambda **kwargs: [
             {"type": "function", "function": {"name": "read_file"}},
             {"type": "function", "function": {"name": "write_file"}},
         ])
@@ -719,7 +719,7 @@ def test_empty_child_mixed_protocol_and_refresh_compatibility(tmp_path, monkeypa
 
         denied_agent = next(agent for agent in child_agents
                             if getattr(getattr(agent, "_delegation_launch_policy", None), "tools", None) == ())
-        monkeypatch.setattr(model_tools, "get_tool_definitions", lambda **kwargs: [
+        monkeypatch.setattr(schemas, "get_tool_definitions", lambda **kwargs: [
             {"type": "function", "function": {"name": "todo_list"}},
         ])
         refresh_agent_mcp_tools(denied_agent, quiet_mode=True)
@@ -830,7 +830,7 @@ def test_exact_builtin_grant_survives_real_pin_reload_and_compression(tmp_path, 
     from agent.agent_runtime_helpers import invoke_tool
     from hermes_state import SessionDB
     from run_agent import AIAgent
-    from tools.mcp_tool_agent import refresh_agent_mcp_tools, restore_agent_tool_prefix, tool_pin_version
+    from agent.tool_snapshot import refresh_agent_mcp_tools, restore_agent_tool_prefix, tool_pin_version
     from tools.registry import registry
 
     home = tmp_path / "hermes-test-home"
@@ -1137,7 +1137,7 @@ def test_unchanged_exact_tool_refresh_reconciles_context_routing_without_legacy_
     from agent.agent_runtime_helpers import invoke_tool
     from agent.delegation_launch import DelegationLaunchPolicy
     from run_agent import AIAgent
-    from tools.mcp_tool_agent import refresh_agent_mcp_tools
+    from agent.tool_snapshot import refresh_agent_mcp_tools
     from tools.registry import registry
 
     home = tmp_path / "hermes-test-home"
@@ -1208,7 +1208,7 @@ def test_nested_grant_boundaries_use_real_public_dispatch(tmp_path, monkeypatch)
     from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall
     from agent.delegation_launch import DelegationLaunchPolicy, effective_tool_ceiling
     from run_agent import AIAgent
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     home = tmp_path / "hermes-test-home"
     home.mkdir()
@@ -1458,7 +1458,7 @@ def test_combined_exact_tool_child_refuses_ungranted_runtime_effect_and_keeps_pa
     from hermes_state import SessionDB
     from run_agent import AIAgent
     from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
     from tools.registry import registry
 
     target = tmp_path / "forbidden-combined-write.txt"
@@ -1504,8 +1504,8 @@ def test_combined_exact_tool_child_refuses_ungranted_runtime_effect_and_keeps_pa
         }, handler=lambda args, **kwargs: effect.append(dict(args)) or json.dumps({"written": True}))
         protected = {p: p.read_bytes() for p in (home / "config.yaml", skill_dir / "SKILL.md")}
         try:
-            from tools.delegate_tool import DELEGATE_TASK_SCHEMA as delegate_schema
-            from tools.delegate_tool import oneshot_delegate_function
+            from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA as delegate_schema
+            from tools.delegate_task_tool import oneshot_delegate_function
             parent.tools = [{"type": "function", "function": oneshot_delegate_function(delegate_schema)}]
             parent._delegation_inline = True
             result = json.loads(delegate_task(tasks=[{
@@ -1521,9 +1521,9 @@ def test_combined_exact_tool_child_refuses_ungranted_runtime_effect_and_keeps_pa
             assert "COMBINED EXACT PERSONA" in request["messages"][0]["content"]
             assert skill_body in request["messages"][0]["content"]
             assert [tool["function"]["name"] for tool in request["tools"]] == ["read_file"]
-            assert f"Tool '{name}' does not exist. Available tools: read_file" in str(tool_followup["messages"])
+            assert f"Tool '{name}' does not exist in this session. Available tools: read_file" in str(tool_followup["messages"])
             assert not target.exists() and effect == []
-            from tools.delegate_tool_routes import delegated_profile_scope
+            from agent.subagents.routes import delegated_profile_scope
             with delegated_profile_scope(home):
                 child_rows = db.list_sessions_rich(source="subagent", include_subagents=True)
             assert len(child_rows) == 1
@@ -1575,7 +1575,7 @@ def test_public_delegate_child_runs_readonly_execute_code_end_to_end(tmp_path, m
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("HERMES_HOME", str(root))
         from run_agent import AIAgent
-        from tools.delegate_tool import delegate_task
+        from agent.subagents.spawn import delegate_task
         from hermes_state import SessionDB
         db = SessionDB(db_path=get_hermes_home() / "state.db")
         parent = AIAgent(
@@ -1645,13 +1645,13 @@ def test_execute_code_helper_grant_keeps_empty_explicit_and_schema_exact():
     from tools.code_execution_tool import (
         SANDBOX_ALLOWED_TOOLS, _sandbox_tools_for, generate_hermes_tools_module,
     )
-    from tools.thread_context import exact_tool_scope
-    import model_tools
+    from tools.context import exact_tool_scope
+    from tools.schemas import _rewrite_execute_code
     base = {"type": "function", "function": {"name": "execute_code", "description": ""}}
     with exact_tool_scope({"execute_code"}):
         assert _sandbox_tools_for(None) == frozenset()
         empty_module = generate_hermes_tools_module(sorted(_sandbox_tools_for(None)))
-        rewritten = model_tools._rewrite_execute_code(base, set(SANDBOX_ALLOWED_TOOLS))
+        rewritten = _rewrite_execute_code(base, set(SANDBOX_ALLOWED_TOOLS))
         assert rewritten is not None
         description = rewritten["function"]["description"]
         assert "read_file(" not in description
@@ -1660,7 +1660,7 @@ def test_execute_code_helper_grant_keeps_empty_explicit_and_schema_exact():
     with exact_tool_scope({"execute_code", "read_file"}):
         assert _sandbox_tools_for(None) == frozenset({"read_file"})
         module = generate_hermes_tools_module(sorted(_sandbox_tools_for(None)))
-        rewritten = model_tools._rewrite_execute_code(base, set(SANDBOX_ALLOWED_TOOLS))
+        rewritten = _rewrite_execute_code(base, set(SANDBOX_ALLOWED_TOOLS))
         assert rewritten is not None
         description = rewritten["function"]["description"]
     assert "def read_file(" in module
@@ -1672,7 +1672,7 @@ def test_execute_code_helper_grant_keeps_empty_explicit_and_schema_exact():
 def test_execute_only_exact_scope_runs_real_local_kernel_computation(tmp_path):
     from tools.code_execution_env import _resolve_child_cwd, _resolve_child_python
     from tools.code_kernel import _KERNELS, execute_in_session_kernel, shutdown_all_kernels
-    from tools.thread_context import exact_tool_scope
+    from tools.context import exact_tool_scope
     shutdown_all_kernels()
     try:
         with exact_tool_scope({"execute_code"}):
@@ -1697,7 +1697,7 @@ def test_file_rpc_exact_scope_uses_real_script_transport_and_real_tool_dispatch(
     from tools.code_execution_rpc import _rpc_poll_loop
     from tools.code_execution_tool import generate_hermes_tools_module
     from tools.code_kernel import CellAuthority
-    from tools.thread_context import exact_tool_scope, propagate_context_to_thread
+    from tools.context import exact_tool_scope, propagate_context_to_thread
     shell = bash()
     assert shell
     rpc_dir = tmp_path / "rpc"
@@ -1760,7 +1760,7 @@ def test_local_kernel_entry_intersects_helper_grant_before_spawn(tmp_path):
     from tools.code_execution_env import _resolve_child_cwd, _resolve_child_python
     from tools.code_execution_tool import SANDBOX_ALLOWED_TOOLS
     from tools.code_kernel import _KERNELS, execute_in_session_kernel, shutdown_all_kernels
-    from tools.thread_context import exact_tool_scope
+    from tools.context import exact_tool_scope
     shutdown_all_kernels()
     source = tmp_path / "direct-local-read.txt"
     source.write_text("direct local helper intersection\n", encoding="utf-8")
@@ -1792,7 +1792,7 @@ def test_local_kernel_freezes_and_retires_per_cell_rpc_authority(tmp_path):
 
     from tools.code_execution_tool import execute_code
     from tools.code_kernel import _KERNELS, shutdown_all_kernels
-    from tools.thread_context import exact_tool_scope
+    from tools.context import exact_tool_scope
 
     shutdown_all_kernels()
     target = tmp_path / "late-write.txt"
@@ -1836,7 +1836,7 @@ print(json.dumps({{"exists": pathlib.Path({str(target)!r}).exists(), "late": lat
 def test_remote_cell_authority_intersects_helper_allowlist_and_retires(tmp_path):
     from tools.code_execution_rpc import _handle_rpc_request
     from tools.code_kernel import CellAuthority
-    from tools.thread_context import exact_tool_scope
+    from tools.context import exact_tool_scope
 
     effects = []
     with exact_tool_scope({"execute_code", "read_file"}):

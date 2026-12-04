@@ -11,6 +11,7 @@ import hermes_bootstrap
 
 import threading
 import time
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -18,6 +19,35 @@ from tests.waiting import DEFAULT_TIMEOUT
 
 
 _TURN_WORKER_PREFIXES = ("prompt-submit-", "prompt-turn-")
+
+
+@pytest.fixture()
+def server():
+    import tui_gateway.server_requests
+    import tui_gateway.transport
+    import hermes_constants
+
+    with patch.dict("sys.modules", {
+        "hermes_constants": MagicMock(get_hermes_home=MagicMock(return_value="/tmp/hermes_test"),
+                                      get_process_hermes_home=hermes_constants.get_process_hermes_home),
+        "hermes_cli.env_loader": MagicMock(),
+        "hermes_cli.banner": MagicMock(),
+        "hermes_state": MagicMock(),
+    }):
+        import importlib
+        mod = importlib.import_module("tui_gateway.server")
+
+    methods = dict(mod._methods)
+    real_stdout = mod._real_stdout
+    yield mod
+    mod._methods.clear()
+    mod._methods.update(methods)
+    mod._real_stdout = real_stdout
+    for sid in list(mod._sessions):
+        mod._close_session_by_id(sid, end_reason="test_cleanup")
+    from tui_gateway import server_requests
+    server_requests.reset_for_tests()
+    mod._live_transports.clear()
 
 
 @pytest.fixture(autouse=True)

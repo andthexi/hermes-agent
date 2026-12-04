@@ -42,9 +42,9 @@ def test_parent_grant_snapshot_failure_log_redacts_plugin_exception(caplog, monk
     )
     try:
         with patch("tools.connectors.gateway.config.connectors_available", return_value=False), \
-             patch("tools.tool_search.load_config", return_value=SimpleNamespace(
+             patch("tools.deferral.load_config", return_value=SimpleNamespace(
                  effective_defer_tools=frozenset(), enabled="off")), \
-             patch("tools.tool_search.load_config_readonly", return_value=SimpleNamespace(
+             patch("tools.deferral.load_config_readonly", return_value=SimpleNamespace(
                  enabled="off", effective_defer_tools=frozenset())), \
              patch("tools.connectors.gateway.config.connectors_available", return_value=False), \
              caplog.at_level(logging.WARNING, logger="tools.delegate_tool"):
@@ -60,7 +60,7 @@ def test_parent_grant_snapshot_failure_log_redacts_plugin_exception(caplog, monk
 
 
 def test_provider_only_saved_default_does_not_resolve_alias_provider_credentials(tmp_path, monkeypatch):
-    from tools.delegate_tool_routes import TaskRoute
+    from agent.subagents.routes import TaskRoute
     from tools.delegate_tool_validation import resolve_task_options, resolve_task_routes
 
     host_home = tmp_path / "os"
@@ -457,7 +457,7 @@ def _profile_test_scope(monkeypatch, host_home, root):
 
 def test_resolve_task_routes_provider_only_uses_saved_profile_alias_not_parent_model(tmp_path, monkeypatch):
     from agent.secret_scope import get_secret
-    from tools.delegate_tool_routes import TaskRoute
+    from agent.subagents.routes import TaskRoute
     from tools.delegate_tool_validation import resolve_task_options, resolve_task_routes
 
     host_home = tmp_path / "os"
@@ -509,7 +509,7 @@ def test_resolve_task_routes_provider_only_uses_saved_profile_alias_not_parent_m
 
 def test_resolve_task_routes_explicit_model_provider_uses_selected_profile_key(tmp_path, monkeypatch):
     from agent.secret_scope import get_secret
-    from tools.delegate_tool_routes import TaskRoute
+    from agent.subagents.routes import TaskRoute
     from tools.delegate_tool_validation import resolve_task_options, resolve_task_routes
 
     host_home = tmp_path / "os"
@@ -551,7 +551,7 @@ def test_resolve_task_routes_explicit_model_provider_uses_selected_profile_key(t
 
 
 def test_resolve_task_routes_missing_saved_default_refuses_without_inference(tmp_path, monkeypatch):
-    from tools.delegate_tool_routes import TaskRoute
+    from agent.subagents.routes import TaskRoute
     from tools.delegate_tool_validation import resolve_task_options, resolve_task_routes
     monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", lambda **kwargs: {
         "provider": "custom", "requested_provider": kwargs.get("requested"),
@@ -618,7 +618,7 @@ def test_explicit_provider_precedes_baseline_provider_for_direct_model(monkeypat
 def test_provider_only_static_preflight_uses_saved_default_not_switched_credentials():
     from pathlib import Path
     from tools.delegate_tool_options import TaskRouteOptions
-    from tools.delegate_tool_routes import TaskRoute
+    from agent.subagents.routes import TaskRoute
     from tools.delegate_tool_validation import _preflight_route_pair
     from hermes_cli.models_validate import static_model_provider_conflict
 
@@ -635,7 +635,7 @@ def test_provider_only_static_preflight_uses_saved_default_not_switched_credenti
 
 
 def test_provider_only_saved_default_static_conflict_precedes_credentials(tmp_path, monkeypatch):
-    from tools.delegate_tool_routes import TaskRoute
+    from agent.subagents.routes import TaskRoute
     from tools.delegate_tool_validation import resolve_task_options, resolve_task_routes
 
     host_home = tmp_path / "os"

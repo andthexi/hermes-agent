@@ -23,7 +23,7 @@ from agent.redact_secret_sources import publish_secret_source_values
 from agent.tool_dispatch_helpers import make_tool_result_message
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from run_agent import AIAgent
-from tools.budget_config import BudgetConfig
+from tools.results import BudgetConfig
 
 NOTE = "[System note: plugin blender was installed and is live in this chat now.]"
 OLD_NOTE = "[System note: plugin blender (an older install) is live.]"
@@ -41,8 +41,8 @@ def _agent():
     tool = {"type": "function", "function": {"name": "web_search", "description": "search",
                                              "parameters": {"type": "object", "properties": {}}}}
     with (
-        patch("model_tools.get_tool_definitions", return_value=[tool]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[tool]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
         patch("run_agent._hermes_home", home),
         patch("agent.model_metadata.fetch_model_metadata", return_value={}),
@@ -82,7 +82,7 @@ def _run(agent, text, history=None, tool_result=lambda: TOOL_OUTPUT):
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
-        patch("model_tools.handle_function_call", side_effect=lambda *a, **k: tool_result()),
+        patch("tools.calls.handle_function_call", side_effect=lambda *a, **k: tool_result()),
     ):
         return agent.run_conversation(text, conversation_history=history)
 
@@ -136,7 +136,7 @@ def test_the_notice_survives_the_turn_budget_spilling_its_tool_result():
     big = "x" * 20_000
     install = _install_during_tool()
 
-    with patch("agent.tool_executor._budget_for_agent", return_value=BudgetConfig(turn_budget=16_000)):
+    with patch("agent.tool_executor.execution._budget_for_agent", return_value=BudgetConfig(turn_budget=16_000)):
         _run(agent, "set me up", tool_result=lambda: (install(agent), big)[-1])
 
     tool_row = next(m for m in requests[1] if m.get("role") == "tool")
