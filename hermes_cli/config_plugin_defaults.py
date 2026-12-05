@@ -120,9 +120,11 @@ def _path_is_covered(path: str, known_paths: set[str]) -> bool:
 def _config_schemas() -> tuple[Mapping[str, Any], Mapping[str, Any]]:
     """Known user/runtime schema data, without loading active plugin discovery."""
     from hermes_cli.config import DEFAULT_CONFIG
-    from hermes_cli.cli_config_load import _cli_config_defaults
+    from hermes_cli.cli_config_load import _apply_cli_defaults
 
-    return DEFAULT_CONFIG, _cli_config_defaults()
+    cli_schema = copy.deepcopy(DEFAULT_CONFIG)
+    _apply_cli_defaults(cli_schema, {})
+    return DEFAULT_CONFIG, cli_schema
 
 
 def _schema_value(parts: tuple[str, ...]) -> Any:

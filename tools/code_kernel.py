@@ -35,13 +35,19 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from agent import deadline as agent_deadline
 from tools.code_execution_policy import intersect_sandbox_helpers as _intersect_sandbox_helpers
 from tools.context import current_exact_tool_scope, exact_tool_scope, prompt_callback_accessors
 
 logger = logging.getLogger(__name__)
+
+
+class _IdentityKwargs(TypedDict, total=False):
+    session_id: str
+    turn_id: str
+    conversation_id: str
 
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -329,7 +335,7 @@ class CellAuthority:
             except Exception:
                 previous = None
         try:
-            identity = {}
+            identity: _IdentityKwargs = {}
             if self.session_id is not None:
                 identity["session_id"] = self.session_id
             if self.turn_id is not None:
@@ -587,8 +593,11 @@ def _rpc_forever(kernel: SessionKernel, max_tool_calls: int,
         if authority is None:
             return tool_error("No active execute_code cell: this kernel has no cell authority installed.")
         return authority.dispatch(tool_name, tool_args)
+    sock = kernel.server_sock
+    if sock is None:
+        return
     while not kernel.stop_event.is_set():
-        _rpc_server_loop(kernel.server_sock, "", kernel.tool_call_log, kernel.tool_call_counter,
+        _rpc_server_loop(sock, "", kernel.tool_call_log, kernel.tool_call_counter,
                          max_tool_calls, sandbox_tools, kernel.stop_event, kernel.rpc_token,
                          dispatch=_dispatch, authority_getter=lambda: kernel.cell_authority)
 
@@ -598,6 +607,7 @@ def _stdout_reader(kernel: SessionKernel) -> None:
     from tools.code_execution_tool import MAX_STDOUT_BYTES
     assert kernel.proc is not None and kernel.proc.stdout is not None
     stream = kernel.proc.stdout
+    read1 = getattr(stream, "read1", stream.read)
     marker = ("\n" + kernel.sentinel + " ").encode("utf-8")
     def raw(data: bytes) -> None:
         kernel.raw.append(data, MAX_STDOUT_BYTES)
@@ -605,7 +615,7 @@ def _stdout_reader(kernel: SessionKernel) -> None:
     while True:
         # read1 returns as soon as any bytes arrive; a plain read(n) on a BufferedReader
         # blocks until n bytes or EOF and would sit on a complete small frame forever.
-        chunk = stream.read1(4096)
+        chunk = read1(4096)
         if not chunk:
             if buf:
                 raw(buf)
@@ -637,7 +647,7 @@ def _stdout_reader(kernel: SessionKernel) -> None:
                 continue
             body = rest[newline + 1:]
             while len(body) < length:
-                more = stream.read1(length - len(body))
+                more = read1(length - len(body))
                 if not more:
                     kernel.response_q.put({"status": "kernel-eof"})
                     return
@@ -652,7 +662,8 @@ def _stdout_reader(kernel: SessionKernel) -> None:
 def _stderr_reader(kernel: SessionKernel) -> None:
     from tools.code_execution_tool import MAX_STDERR_BYTES
     assert kernel.proc is not None and kernel.proc.stderr is not None
-    while chunk := kernel.proc.stderr.read1(4096):
+    read1 = getattr(kernel.proc.stderr, "read1", kernel.proc.stderr.read)
+    while chunk := read1(4096):
         kernel.stderr.append(chunk, MAX_STDERR_BYTES)
 
 
@@ -679,6 +690,8 @@ def _bind_rpc_socket(kernel: SessionKernel) -> str:
 def _parent_process_handle(child_env: dict[str, str]):
     """Windows: open an inheritable SYNCHRONIZE handle to this process for the kernel's parent-death
     watchdog. Returns (handle, CloseHandle, startupinfo) or (None, None, None); fails open."""
+    if sys.platform != "win32":
+        return None, None, None
     handle = close = startupinfo = None
     try:
         import ctypes

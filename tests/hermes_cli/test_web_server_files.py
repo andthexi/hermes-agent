@@ -404,11 +404,9 @@ def test_stream_file_uri_uses_host_resolution_without_bypassing_policy(
     assert client.get("/api/files/stream", params={"path": outside.as_uri()}).status_code == (
         403 if locked else 200
     )
-    non_media_env = root / ".env"
-    non_media_env.write_text("fixture-only")
-    # Generic managed-file roots are user workspaces; the fork intentionally leaves basename policy to
-    # the profile-home and credential-directory guards. The media endpoint still refuses this non-media file.
-    assert client.get("/api/files/stream", params={"path": non_media_env.as_uri()}).status_code == 415
+    sensitive = root / ".env"
+    sensitive.write_text("fixture-only")
+    assert client.get("/api/files/stream", params={"path": sensitive.as_uri()}).status_code == 403
     non_media = root / "active.html"
     non_media.write_text("<p>not media</p>")
     assert client.get("/api/files/stream", params={"path": non_media.as_uri()}).status_code == 415
@@ -780,8 +778,8 @@ def test_stream_upload_cleans_temp_on_cancellation(forced_files_client):
     assert leftovers == [], f"temp upload files leaked on cancellation: {leftovers}"
 
 
-def test_env_basename_is_available_in_an_arbitrary_managed_root(forced_files_client):
-    """The Files API keeps project files named .env visible; actual credential stores have separate path guards."""
+def test_sensitive_env_files_hidden_from_listing(forced_files_client):
+    """Regression test for #57505: .env files must not appear in directory listings."""
     client, root = forced_files_client
 
     # Create a regular file and .env variants including shorthand suffixes.
@@ -798,13 +796,10 @@ def test_env_basename_is_available_in_an_arbitrary_managed_root(forced_files_cli
     listing = client.get("/api/files", params={"path": str(root)})
     assert listing.status_code == 200
     names = [e["name"] for e in listing.json()["entries"]]
-    assert {"config.txt", ".env", ".env.local", ".env.prod"} <= set(names)
-    for path, expected in ((env_file, "SECRET_KEY=abc123"), (env_local, "LOCAL_SECRET=def456"),
-                           (env_prod, "PROD_SECRET=ghi789")):
-        response = client.get("/api/files/read", params={"path": str(path)})
-        assert response.status_code == 200, response.text
-        encoded = response.json()["data_url"].split(",", 1)[1]
-        assert base64.b64decode(encoded).decode("utf-8") == expected
+    assert "config.txt" in names
+    assert ".env" not in names
+    assert ".env.local" not in names
+    assert ".env.prod" not in names
 
 
 
@@ -855,8 +850,12 @@ def test_credential_dir_sequence_needs_consecutive_components(local_files_client
     assert resp.status_code == 200
 
 
-def test_credential_basenames_are_available_in_an_arbitrary_managed_root(forced_files_client):
-    """Basenames alone do not hide project files; profile-home and credential-directory guards still apply."""
+def test_other_credential_store_basenames_blocked(forced_files_client):
+    """Regression: the managed-files guard must cover the same credential
+    basenames as gateway.platforms.base._ROOT_CREDENTIAL_FILES and
+    agent.file_safety.get_read_block_error, not just .env — an operator can
+    point the managed root at HERMES_HOME itself (#57505), which contains
+    all of these live secret stores."""
     client, root = forced_files_client
     root.mkdir(parents=True, exist_ok=True)
 
@@ -878,23 +877,13 @@ def test_credential_basenames_are_available_in_an_arbitrary_managed_root(forced_
     ):
         p = root / name
         p.write_text("SECRET=abc123")
-        read = client.get("/api/files/read", params={"path": str(p)})
-        assert read.status_code == 200, (name, read.text)
-        encoded = read.json()["data_url"].split(",", 1)[1]
-        assert base64.b64decode(encoded).decode("utf-8") == "SECRET=abc123"
-        downloaded = client.get("/api/files/download", params={"path": str(p)})
-        assert downloaded.status_code == 200, (name, downloaded.text)
-        assert downloaded.content == b"SECRET=abc123"
-        assert client.get("/api/files/stream", params={"path": str(p)}).status_code == 415, name
+        assert client.get("/api/files/read", params={"path": str(p)}).status_code == 403, name
+        assert client.get("/api/files/download", params={"path": str(p)}).status_code == 403, name
+        assert client.get("/api/files/stream", params={"path": str(p)}).status_code == 403, name
 
     listing = client.get("/api/files", params={"path": str(root)})
     names = [e["name"] for e in listing.json()["entries"]]
-    assert set(names) >= set(name for name in (
-        "auth.json", "auth.lock", "credentials", "config.yaml", ".anthropic_oauth.json",
-        "google_token.json", "google_client_secret.json", "google_oauth_pending.json", "google_oauth.json",
-        "webhook_subscriptions.json", "bws_cache.json", "bws_cache.enc.json", "op_cache.json",
-        "photon-sidecar.json",
-    ))
+    assert names == []
 
 
 
@@ -953,8 +942,10 @@ def _names(client, folder):
     return [e["name"] for e in client.get("/api/files", params={"path": str(folder)}).json().get("entries", [])]
 
 
-def test_the_migration_backups_and_record_are_refused_in_home_only_stores(forced_files_client, monkeypatch):
-    """Home-only migration backups/records stay protected; a generic .env basename remains a user file."""
+def test_the_migration_backups_and_record_are_refused_like_env(forced_files_client, monkeypatch):
+    """A backend migration's backups (the copy of .env, a hand-started backend's environment and command line)
+    and its record, directly under a Hermes home or a profile home, are refused exactly as .env is: never
+    listed, read, streamed, downloaded or written. Matched without regard to case."""
     client, root = forced_files_client
     home = root / "hermes-home"
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -963,8 +954,7 @@ def test_the_migration_backups_and_record_are_refused_in_home_only_stores(forced
     (home / ".env").write_text("OPENAI_API_KEY=fixture-only\n", encoding="utf-8")
     (home / "notes.txt").write_text("ordinary\n", encoding="utf-8")
     env = _route_codes(client, home / ".env")
-    assert env == [200, 200, 415]
-    assert client.get("/api/files/read", params={"path": str(home / ".env")}).status_code == 200
+    assert env == [403, 403, 403]
     for base, folder_name, record_name in ((home, "backend_migration", "backend_migration.json"),
                                            (profile, "backend_migration", "backend_migration.json"),
                                            (home / "profiles" / "case", "Backend_Migration", "BACKEND_MIGRATION.json")):
@@ -977,7 +967,7 @@ def test_the_migration_backups_and_record_are_refused_in_home_only_stores(forced
         assert folder_name not in _names(client, base) and record_name not in _names(client, base), base
         assert _names(client, folder) == []
         for path in (base / record_name, *(folder / n for n in _MIGRATION_BACKUPS)):
-            assert _route_codes(client, path) == [403, 403, 403], path
+            assert _route_codes(client, path) == env, path
             written = client.post("/api/fs/write-text", json={"path": str(path), "content": "x"})
             assert written.status_code == 403, (path, written.text)
     assert "notes.txt" in _names(client, home)
@@ -1166,8 +1156,10 @@ def _refused_writes(client, target):
     return upload.status_code, stream.status_code
 
 
-def test_managed_writes_keep_basename_policy_and_refuse_credential_directories(forced_files_client):
-    """Generic managed roots allow basename-only project files but still block credential-directory trees."""
+def test_managed_writes_refuse_sensitive_paths(forced_files_client):
+    """#85387: upload, upload-stream, mkdir and delete refuse the same credential
+    files the read side hides, so an operator who points the managed root at
+    HERMES_HOME cannot have .env / config.yaml overwritten or removed through it."""
     client, root = forced_files_client
     root.mkdir(parents=True, exist_ok=True)
     env_file = root / ".env"
@@ -1175,25 +1167,24 @@ def test_managed_writes_keep_basename_policy_and_refuse_credential_directories(f
     config = root / "config.yaml"
     config.write_text("model: safe\n")
 
-    for target in (env_file, config):
-        assert _refused_writes(client, target) == (200, 200), target
-    assert env_file.read_text() == config.read_text() == "EVIL=1"
-    assert _refused_writes(client, root / "mcp-tokens" / "github.json") == (403, 403)
+    for target in (env_file, config, root / "mcp-tokens" / "github.json"):
+        assert _refused_writes(client, target) == (403, 403), target
     assert client.post("/api/files/mkdir", json={"path": str(root / "pairing")}).status_code == 403
     deleted = client.request("DELETE", "/api/files", json={"path": str(env_file), "recursive": False})
-    assert deleted.status_code == 200
+    assert deleted.status_code == 403
 
-    assert not env_file.exists()
-    assert config.read_text() == "EVIL=1"
-    assert sorted(p.name for p in root.iterdir()) == ["config.yaml"]
+    assert env_file.read_text() == "SECRET=1"
+    assert config.read_text() == "model: safe\n"
+    assert sorted(p.name for p in root.iterdir()) == [".env", "config.yaml"]
 
     plain = _seed_file(client, root, "plain.txt")
     assert client.request("DELETE", "/api/files", json={"path": str(plain)}).status_code == 200
 
 
 @pytest.mark.require_symlinks
-def test_managed_writes_allow_basename_only_targets_through_in_root_symlinks(forced_files_client):
-    """Basename-only names remain ordinary in a managed workspace; each link resolves within the authorized root."""
+def test_managed_writes_refuse_sensitive_paths_through_symlinks(forced_files_client):
+    """A link in either direction is refused: an ordinary name pointing at a credential file,
+    and a credential name that is itself a link to an ordinary-looking backing file."""
     client, root = forced_files_client
     root.mkdir(parents=True, exist_ok=True)
     secret = root / "auth.json"
@@ -1206,21 +1197,24 @@ def test_managed_writes_allow_basename_only_targets_through_in_root_symlinks(for
     config.symlink_to(store)
 
     for target in (alias, config, "config.yaml", "config.yaml ", f"{config} "):
-        assert _refused_writes(client, target) == (200, 200), repr(target)
-        destination = secret if target == alias else store
-        assert destination.read_text() == "EVIL=1"
-        destination.write_text("SECRET=1" if destination == secret else "model: safe\n")
-
-    for target in (alias, config):
+        assert _refused_writes(client, target) == (403, 403), repr(target)
         deleted = client.request("DELETE", "/api/files", json={"path": str(target), "recursive": False})
-        assert deleted.status_code == 200, repr(target)
+        assert deleted.status_code == 403, repr(target)
 
+    dangling = root / "draft.txt"
+    dangling.symlink_to(root / ".env")  # .env is missing: the resolver keeps the link as target
+    assert _refused_writes(client, dangling) == (403, 403)
+    assert not (root / ".env").exists()
+
+    assert secret.read_text() == "SECRET=1"
+    assert store.read_text() == "model: safe\n"
     assert alias.is_symlink() and config.is_symlink()
 
 
 @pytest.mark.require_symlinks
-def test_managed_writes_allow_basename_only_names_mid_link_chain(forced_files_client):
-    """An in-root alias through a basename-only config file remains within the authorized managed root."""
+def test_managed_writes_refuse_a_credential_name_mid_link_chain(forced_files_client):
+    """``alias.txt -> config.yaml -> settings-store``: neither the name sent nor the final target is a
+    credential name, but the write lands on what config.yaml points at, so the hop is checked too."""
     client, root = forced_files_client
     root.mkdir(parents=True, exist_ok=True)
     store = root / "settings-store"
@@ -1230,12 +1224,11 @@ def test_managed_writes_allow_basename_only_names_mid_link_chain(forced_files_cl
     alias.symlink_to("config.yaml")  # relative hop, resolved against the link's own directory
 
     for target in (alias, "alias.txt"):
-        assert _refused_writes(client, target) == (200, 200), repr(target)
-        assert store.read_text() == "EVIL=1"
-        store.write_text("model: safe\n")
+        assert _refused_writes(client, target) == (403, 403), repr(target)
+        deleted = client.request("DELETE", "/api/files", json={"path": str(target), "recursive": False})
+        assert deleted.status_code == 403, repr(target)
 
-    deleted = client.request("DELETE", "/api/files", json={"path": str(alias), "recursive": False})
-    assert deleted.status_code == 200
+    assert store.read_text() == "model: safe\n"
     assert alias.is_symlink()
 
     plain = root / "plain-alias.txt"  # an ordinary chain is still writable
