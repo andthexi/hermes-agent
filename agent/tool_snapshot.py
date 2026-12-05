@@ -9,7 +9,6 @@ from collections import OrderedDict
 from typing import Optional
 from agent.delegation_launch import effective_tool_ceiling, exact_tool_surface, narrow_tool_surface
 from tools.deferral import ToolSearchConfig, assemble_tool_defs
-from tools.mcp.common import _core
 
 logger = logging.getLogger("tools.mcp.client")
 

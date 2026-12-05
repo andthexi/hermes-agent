@@ -10,6 +10,7 @@ import type { ConfigFieldSchema } from '@/types/config-field-schema'
 import type { HermesConfigRecord } from '@/types/hermes'
 
 import { useAgentSettingsLayoutCopy } from '../agent-settings/settings-layout-copy'
+import { PageCard } from '../redesign/page-section'
 
 import { ConfigField } from './config-field'
 import { configFieldValue, enumOptionsFor, setConfigField } from './helpers'
@@ -75,7 +76,11 @@ export function PortalSafetyFields({
     <SettingsOverview>
       {approval && (
         <SettingsGroup title={copy.title}>
-          <fieldset className="portal-safety-options global-settings-card" id="setting-field-approvals.mode">
+          <PageCard
+            as="fieldset"
+            className="portal-safety-options global-settings-card"
+            id="setting-field-approvals.mode"
+          >
             <legend className="sr-only">{copy.title}</legend>
             {APPROVAL_MODES.map(mode => (
               <label className="portal-safety-mode" key={mode}>
@@ -94,7 +99,7 @@ export function PortalSafetyFields({
                 <span className="portal-safety-mode-description">{descriptions[mode]}</span>
               </label>
             ))}
-          </fieldset>
+          </PageCard>
         </SettingsGroup>
       )}
       <SettingsGroup title={t.settings.subpages.safetyPrivacy}>

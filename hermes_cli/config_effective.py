@@ -1,4 +1,4 @@
-"""The effective USER config: config.yaml + managed overlay + ``${VAR}`` expansion, no defaults.
+"""Effective user config: raw YAML + plugin defaults + managed overlay + ``${VAR}``, no built-in defaults.
 
 ``load_config()`` merges ``DEFAULT_CONFIG`` first, which is wrong for readers that treat a
 missing key as "unset" (the gateway's presence-sensitive env bridge, ``cfg == {}`` sentinels,
@@ -27,13 +27,14 @@ from agent.safe_worker_policy import worker_config_snapshot
 from hermes_cli import config as _config
 from hermes_cli import managed_scope
 from hermes_cli.config_backend import read_config_doc, user_config_ignored
+from hermes_cli.config_env_refs import _env_ref_lookup, one_override_scope_per_read
 from hermes_cli.config_read_errors import _warn_config_parse_failure
 from hermes_constants import get_default_hermes_root, get_hermes_home
 
 # path -> raw user mapping from the last successful parse in this process; served (through the
 # normal pipeline) when the file is later found mid-edit as broken YAML.
 _LAST_GOOD_USER_RAW: dict[str, dict[str, Any]] = {}
-# path -> (*user_signature, *managed_signature, effective, env_snapshot, root_is_mapping);
+# path -> (*user_signature, *managed_signature, plugin_signature, effective, env_snapshot, root_is_mapping);
 # see utils.file_signature.
 _EFFECTIVE_CACHE: dict[str, tuple[Any, ...]] = {}
 
@@ -57,6 +58,7 @@ def _recover_user_raw(config_path: Path, path_key: str, exc: Exception) -> dict[
     return copy.deepcopy(raw) if raw is not None else {}
 
 
+@one_override_scope_per_read
 def load_user_config_effective(config_path: Optional[Path] = None, *, fail_closed: bool = False) -> dict[str, Any]:
     """Raw user settings plus enabled plugin defaults and managed policy, without built-in defaults.
 
@@ -106,12 +108,12 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
 
         if fail_closed and root_is_mapping is None:
             # Raw-config cache hits contain only normalized dicts, not the root shape.
+            # Validate before the plugin-aware effective cache can return a non-strict result.
             loaded = read_config_doc(config_path)
             if loaded is not None and not isinstance(loaded, dict):
                 raise TypeError("config.yaml root is not a mapping")
             root_is_mapping = True
 
-        env_snapshot = _config._env_ref_snapshot(raw)
         managed = managed_scope.load_managed_config()
         normalized = _config._normalize_root_model_keys(copy.deepcopy(raw))
         from hermes_cli.config_plugin_defaults import compose_user_layer
@@ -123,7 +125,7 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
         cached = _EFFECTIVE_CACHE.get(path_key)
         n = len(cache_sig) if cache_sig is not None else 0
         if cached is not None and cache_sig is not None and cached[:n] == cache_sig:
-            if all(_config._env_ref_lookup(k) == v for k, v in cached[n + 1].items()):
+            if all(_env_ref_lookup(k) == v for k, v in cached[n + 1].items()):
                 return copy.deepcopy(cached[n])
 
         env_snapshot = _config._env_ref_snapshot(plugin_user)

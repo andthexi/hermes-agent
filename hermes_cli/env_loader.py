@@ -508,7 +508,7 @@ def _resolve_dotenv_assignments(
             continue
         if live_env is not None:
             live[name] = expand(value, {**live_env, **live})
-        if live_env is not None and live_names(name):
+        if live_env is not None and live_names is not None and live_names(name):
             resolved[name] = live[name]
         else:
             resolved[name] = expand(value, {**lookup_env, **resolved} if override else {**resolved, **lookup_env})
@@ -1546,7 +1546,9 @@ def _record_secret_source_writes(home_key: str, report, supplied: set[str], envi
         earlier = previous.get(name)
         # Re-applied over our own earlier write: the pre-source value is the one recorded then.
         prior = earlier[2] if earlier is not None and earlier[1] == before else before
-        writes[name] = (applied.source, _published_value(name, staged), prior)
+        pub = _published_value(name, staged)
+        assert pub is not None
+        writes[name] = (applied.source, pub, prior)
         if os.environ[name] == writes[name][1]:
             held.append(name)
     if writes:
@@ -1581,13 +1583,17 @@ def _load_secrets_config(home_path: Path) -> dict:
 
     config_path = home_path / "config.yaml"
     data: dict = {}
+    loaded = None
     if home_path == _process_hermes_home():
         try:
-            from hermes_cli.config import read_raw_config
-            loaded = read_raw_config() or {}
+            from hermes_cli.config import get_config_path, read_raw_config
+
+            # A routed task's raw cache names its own home, even when this read targets launch.
+            if get_config_path() == config_path:
+                loaded = read_raw_config() or {}
         except Exception:  # health: allow BLE001 -- early secret bootstrap is fail-open; diagnostics may contain secrets
-            loaded = {}
-    else:
+            loaded = None
+    if loaded is None:
         try:
             loaded = read_config_doc_readonly(config_path) or {}
         except Exception:  # health: allow BLE001 -- early secret bootstrap is fail-open; diagnostics may contain secrets
@@ -1608,7 +1614,7 @@ def _load_secrets_config(home_path: Path) -> dict:
     effective = managed_scope.apply_managed_overlay(effective)
     secrets = effective.get("secrets") if isinstance(effective, dict) else None
     result = secrets if isinstance(secrets, dict) else {}
-    home_key = str(Path(home_path).resolve())
+    home_key = hermes_home_key(home_path)
     signature = hashlib.sha256(json.dumps(result, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
     _SECRET_SOURCE_CONFIG_SIGNATURES_BY_HOME[home_key] = signature
     return result
