@@ -720,6 +720,7 @@ function ConfigSettingsInner({
       loadingLabel={t.common.loading}
       rawConfig={rawConfig}
       rawConfigStatus={rawConfigStatus}
+      requestScope={requestScope}
       scopeProfile={scopeProfile}
       setRawConfig={setRawConfig}
       updateConfig={updateConfig}

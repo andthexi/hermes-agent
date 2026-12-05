@@ -4,10 +4,10 @@ import type { ProfileScope } from '@/hermes'
 import type { ConfigFieldSchema } from '@/types/config-field-schema'
 import type { HermesConfigRecord } from '@/types/hermes'
 
-import { ConfigField } from './config-field'
 import { DelegationRouteRow } from './delegation-route-row'
 import { SubagentModelGate } from './delegation/subagent-model-gate'
 import { configFieldValue, enumOptionsFor, getNested, isExternalMemoryProvider, setConfigField, setNested } from './helpers'
+import { HostGatedConfigField } from './host-gated-config-field'
 import { MemoryConnect } from './memory/connect'
 import { ProviderConfigPanel } from './memory/provider-config-panel'
 
@@ -24,6 +24,7 @@ interface ConfigSettingsFieldProps {
   voiceModeDescription: string
   agentRows: AgentConfigRows
   scopeProfile: string | undefined
+  requestScope: ProfileScope | undefined
   writeScope: ProfileScope | undefined
   rawConfigStatus: RawConfigStatus
   rawConfig: HermesConfigRecord | null
@@ -102,6 +103,7 @@ export function ConfigSettingsField({
   voiceModeDescription,
   agentRows,
   scopeProfile,
+  requestScope,
   writeScope,
   rawConfigStatus,
   rawConfig,
@@ -142,7 +144,7 @@ export function ConfigSettingsField({
 
   return (
     <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`}>
-      <ConfigField
+      <HostGatedConfigField
         descriptionExtra={externalMemory
           ? <MemoryConnect profile={scopeProfile} provider={String(getNested(config, key))} />
           : undefined}
@@ -153,6 +155,7 @@ export function ConfigSettingsField({
         onChange={onFieldChange}
         optionLabels={labelsFor(key, compactAgent, elevenLabsVoiceLabels)}
         placeholder={placeholderFor(isPluginList, rawConfigStatus, loadingLabel, failedLoadLabel)}
+        profile={writeScope ?? requestScope}
         schema={field}
         schemaKey={key}
         segmented={compactAgent && key === 'voice.voice_chat_mode'}

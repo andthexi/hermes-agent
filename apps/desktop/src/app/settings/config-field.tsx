@@ -12,15 +12,18 @@ import { FallbackModelsField } from './fallback-models-field'
 import { fieldCopyForSchemaKey } from './field-copy'
 import { ListRow, ToggleRow } from './primitives'
 
-interface ConfigFieldProps {
+export interface ConfigFieldProps {
   schemaKey: string
   schema: ConfigFieldSchema
   value: unknown
   enumOptions?: string[]
+  /** A switch the machine running Hermes cannot honour; the caller explains why in the description. */
+  disabled?: boolean
+  /** Options listed but not selectable on that machine (shown dimmed). */
+  disabledOptions?: readonly string[]
   optionLabels?: Record<string, string>
   onChange: (value: unknown) => void
   descriptionExtra?: ReactNode
-  disabled?: boolean
   placeholder?: string
   descriptionOverride?: string
   /** Page-specific title (agent settings name rows as the Figma page draws them). */
@@ -48,6 +51,7 @@ export function ConfigField({
   schema,
   value,
   enumOptions,
+  disabledOptions,
   optionLabels,
   onChange,
   descriptionExtra,
@@ -133,6 +137,7 @@ export function ConfigField({
         checked={Boolean(value)}
         data-tour={dataTour}
         description={descriptionNode}
+        disabled={disabled}
         label={label}
         onChange={onChange}
       />
@@ -143,6 +148,7 @@ export function ConfigField({
 
   const selectField = renderConfigFieldSelect({
     copy: c,
+    disabledOptions,
     onChange,
     optionLabels,
     options: selectOptions,

@@ -23,6 +23,7 @@ interface ConfigFieldSelectCopy {
 
 interface ConfigFieldSelectProps {
   copy: ConfigFieldSelectCopy
+  disabledOptions?: readonly string[]
   onChange: (value: unknown) => void
   optionLabels?: Record<string, string>
   options?: string[]
@@ -35,6 +36,7 @@ interface ConfigFieldSelectProps {
 
 export function renderConfigFieldSelect({
   copy,
+  disabledOptions,
   onChange,
   optionLabels,
   options,
@@ -101,7 +103,11 @@ export function renderConfigFieldSelect({
       </SelectTrigger>
       <SelectContent>
         {options.map(option => (
-          <SelectItem key={option || EMPTY_SELECT_VALUE} value={option || EMPTY_SELECT_VALUE}>
+          <SelectItem
+            disabled={disabledOptions?.includes(option)}
+            key={option || EMPTY_SELECT_VALUE}
+            value={option || EMPTY_SELECT_VALUE}
+          >
             {option ? (optionLabels?.[option] ?? prettyName(option)) : emptyLabel}
           </SelectItem>
         ))}
