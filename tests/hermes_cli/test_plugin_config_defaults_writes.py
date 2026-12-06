@@ -342,3 +342,54 @@ def test_legacy_put_without_defaults_keeps_its_existing_behavior(tmp_path, monke
 
     assert response.status_code == 200, response.text
     assert yaml.safe_load(config_path.read_text(encoding="utf-8"))["display"]["compact"] is True
+
+@pytest.mark.parametrize("name", ["poet", "literal.name", "constructor", "42"])
+def test_explicit_personality_recreation_keeps_raw_intent_with_plugin_defaults(config_api, name):
+    client, _home, config_path = config_api
+    config_path.write_text(yaml.safe_dump({
+        "plugins": {"enabled": ["fixture-defaults"]},
+        "personalities": {name: {"system_prompt": "old", "tone": "old tone"}, "sibling": "keep"},
+        "agent": {"reasoning_effort": "low"},
+    }), encoding="utf-8")
+
+    response = client.put("/api/config", json={
+        "write_mode": "explicit_patch", "unset": [["personalities", name]],
+        "unset_paths": ["agent.reasoning_effort"],
+        "config": {"personalities": {name: {"system_prompt": "new"}}},
+    })
+
+    assert response.status_code == 200, response.text
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert raw["personalities"] == {name: {"system_prompt": "new"}, "sibling": "keep"}
+    assert "agent" not in raw and "skills" not in raw
+    effective = client.get("/api/config")
+    assert effective.status_code == 200, effective.text
+    assert effective.json()["agent"]["reasoning_effort"] == "high"
+
+
+def test_segment_personality_delete_does_not_interpret_literal_dots(config_api):
+    client, _home, config_path = config_api
+    config_path.write_text(yaml.safe_dump({
+        "plugins": {"enabled": ["fixture-defaults"]},
+        "personalities": {"literal.name": "remove", "literal": {"name": "keep"}},
+    }), encoding="utf-8")
+
+    response = client.put("/api/config", json={
+        "write_mode": "explicit_patch", "config": {}, "unset": [["personalities", "literal.name"]],
+    })
+
+    assert response.status_code == 200, response.text
+    assert yaml.safe_load(config_path.read_text(encoding="utf-8"))["personalities"] == {"literal": {"name": "keep"}}
+
+
+def test_segment_unset_validation_stays_narrow_in_explicit_patch_mode(config_api):
+    client, _home, config_path = config_api
+    before = config_path.read_bytes()
+
+    response = client.put("/api/config", json={
+        "write_mode": "explicit_patch", "config": {"display": {"compact": True}},
+        "unset": [["agent", "reasoning_effort"]],
+    })
+
+    assert response.status_code == 422, response.text
+    assert config_path.read_bytes() == before

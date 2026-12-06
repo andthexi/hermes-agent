@@ -34,17 +34,25 @@ def _unwrap_tool_search_call(
         from tools import deferral as _ts
         if function_name != _ts.TOOL_CALL_NAME:
             return function_name, function_args, None
+        from tools.calls import _resolve_parked_bridge_call
+        parked = _resolve_parked_bridge_call(
+            _ts, function_args, getattr(agent, "enabled_toolsets", None),
+            getattr(agent, "disabled_toolsets", None),
+        )
+        if parked is not None:
+            result, _underlying = parked
+            return function_name, function_args, json.loads(result)["error"] if result is not None else None
         underlying, underlying_args, err = _ts.resolve_underlying_call(function_args)
         if err or not underlying:
             return function_name, function_args, err
         if underlying == _ts.CONNECTOR_BATCH_SENTINEL:
             # Connector entries enforce exact grants individually in their dispatcher.
             return function_name, function_args, None
-        if underlying not in _tool_search_scoped_names(agent):
-            return function_name, function_args, _ts.scope_block_reason(underlying)
         exact_scope = current_exact_tool_scope()
         if exact_scope is not None and underlying not in exact_scope:
             return function_name, function_args, f"Tool name {underlying!r} is outside this task's exact tool grant."
+        if underlying not in _tool_search_scoped_names(agent):
+            return function_name, function_args, _ts.scope_block_reason(underlying)
         scope_block = _ts.validate_deferred_call_args(underlying, underlying_args)
         if scope_block is None:
             return underlying, underlying_args, None

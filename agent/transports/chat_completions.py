@@ -12,7 +12,7 @@ from typing import Any
 
 from agent.reasoning_effort import (
     KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, OPENAI_COMPAT_WIRE_EFFORTS, TOKENHUB_EFFORTS,
-    chat_endpoint_efforts, clamp_effort, clamp_reasoning_config, kimi_supported_efforts,
+    clamp_chat_reasoning, clamp_effort, kimi_supported_efforts,
     requested_effort, tokenhub_effort,
 )
 from agent.message_metadata import DATA_USE, MESSAGE_UID, data_use_requirement
@@ -188,7 +188,7 @@ def _reasoning_config_for_model(
                 profile_name = provider_profile.name if provider_profile is not None else "provider profile"
                 raise ValueError(f"Explicit reasoning effort {effort!r} is unsupported by {profile_name} for {model!r}.")
         return reasoning_config
-    return clamp_reasoning_config(reasoning_config, chat_endpoint_efforts(model, base_url))
+    return clamp_chat_reasoning(reasoning_config, model, base_url)
 
 
 def _strict_reasoning_intent(reasoning_config: Any) -> tuple[bool, bool, Any] | None:

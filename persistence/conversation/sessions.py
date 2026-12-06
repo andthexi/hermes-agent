@@ -518,8 +518,6 @@ class SessionQuery:
     local_created_sources: Optional[tuple[str, ...]] = None
     #: Only rows in this workspace (``hermes -c``'s rule): the git repo root equals it, or a row without one has its cwd at or under it.
     workspace_key: Optional[str] = None
-    top_level_only: bool = False
-    include_child_counts: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -535,7 +533,6 @@ class SessionCountQuery:
     exclude_children: bool = False
     include_subagents: bool = False
     local_created_sources: Optional[tuple[str, ...]] = None
-    top_level_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -565,8 +562,6 @@ class SessionListEntry:
     lineage_ids: tuple[SessionId, ...] = ()
     continuation_kind: Optional[str] = None
     compact: bool = False
-    child_count: Optional[int] = None
-    child_kind: Optional[str] = None
 
     def as_list_row(self) -> dict[str, JsonValue]:
         row = self._head_cells()
@@ -577,11 +572,6 @@ class SessionListEntry:
         elif self.lineage_ids:
             row["_lineage_ids"] = [str(sid) for sid in self.lineage_ids]
         row["unread"] = self.unread
-        if self.child_count is not None:
-            row["child_count"] = self.child_count
-            row["has_children"] = self.child_count > 0
-        if self.child_kind is not None:
-            row["kind"] = self.child_kind
         return row
 
     def _head_cells(self, *extra: tuple[str, JsonValue]) -> dict[str, JsonValue]:
@@ -1207,12 +1197,13 @@ class SessionRepository(Protocol):
         window: SessionWindow = SessionWindow(limit=20),
         *,
         compact_rows: bool = False,
+        include_preview: bool = True,
     ) -> tuple[SessionListEntry, ...]:
-        """One window of the listing, ordered by ``started_at`` or by the chain's last activity, then the missed pins (archived pins included), then each compression root projected to its tip. Earlier segments of a local reset lineage are left out."""
+        """One window of the listing, ordered by ``started_at`` or by the chain's last activity, then the missed pins (archived pins included), then each compression root projected to its tip. Earlier segments of a local reset lineage are left out. Setting ``include_preview=False`` skips per-row message preview subqueries for bulk membership scans."""
         ...
 
-    def list_children(self, parent_session_id: SessionId, *, include_archived: bool = True) -> tuple[SessionListEntry, ...]:
-        """Direct children with previews, edge kind and direct-child counts; no transcript read."""
+    def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        """Return ``{session_id: preview}`` for the requested ids only (one batched read, empty string when none)."""
         ...
 
     def search_sessions(

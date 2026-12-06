@@ -151,7 +151,10 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
 export function explicitConfigPatch(config: HermesConfigRecord, paths: Iterable<string>): HermesConfigRecord {
   let patch: HermesConfigRecord = {}
   for (const path of paths) {
-    patch = setNested(patch, path, getNested(config, path))
+    const value = getNested(config, path)
+    if (value !== undefined) {
+      patch = setNested(patch, path, value)
+    }
   }
   return patch
 }
@@ -191,17 +194,17 @@ export function diffConfig(base: HermesConfigRecord, next: HermesConfigRecord): 
   const patch: HermesConfigRecord = {}
 
   for (const key of Object.keys(next)) {
-    const baseValue = base[key]
+    const baseValue = Object.prototype.hasOwnProperty.call(base, key) ? base[key] : undefined
     const nextValue = next[key]
 
     if (isPlainObject(baseValue) && isPlainObject(nextValue)) {
       const nested = diffConfig(baseValue, nextValue)
 
       if (Object.keys(nested).length > 0) {
-        patch[key] = nested
+        Object.defineProperty(patch, key, { value: nested, enumerable: true, configurable: true, writable: true })
       }
     } else if (JSON.stringify(baseValue) !== JSON.stringify(nextValue)) {
-      patch[key] = nextValue
+      Object.defineProperty(patch, key, { value: nextValue, enumerable: true, configurable: true, writable: true })
     }
   }
 

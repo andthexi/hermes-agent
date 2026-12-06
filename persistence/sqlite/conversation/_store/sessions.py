@@ -126,8 +126,7 @@ _LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (s.end_reason = 'compr
 
 
 def _session_filter_where(
-    *, exclude_children: bool = False, top_level_only: bool = False,
-    source: str | None = None, sources: list[str] | None = None,
+    *, exclude_children: bool = False, source: str | None = None, sources: list[str] | None = None,
     session_key: str | None = None, exclude_sources: list[str] | None = None, cwd_prefix: str | None = None,
     min_message_count: int = 0, archived_only: bool = False, include_archived: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
@@ -139,8 +138,6 @@ def _session_filter_where(
     (``sessions.show_subagents``). Clause order is part of the SQL text contract."""
     where: list[str] = []
     params: list[Any] = []
-    if top_level_only:
-        where.append("s.parent_session_id IS NULL")
     if exclude_children and include_subagents:
         where.append(f"({_LISTABLE_CHILD_SQL} OR {_delegate_from_json('s.model_config')} IS NOT NULL)")
     elif exclude_children:
@@ -1320,8 +1317,7 @@ def list_sessions_rich(
     id_query: str | None = None, search_query: str | None = None, compact_rows: bool = False,
     include_pinned: bool = False, session_key: str | None = None, include_hidden: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
-    workspace_key: str | None = None,
-    top_level_only: bool = False, include_child_counts: bool = False,
+    workspace_key: str | None = None, include_preview: bool = True,
 ) -> list[dict[str, Any]]:
     """List sessions with preview and ``last_active`` in one query. ``order_by_last_active`` sorts
     by the chain TIP via a recursive CTE (the only path honouring ``id_query`` / ``search_query``);
@@ -1331,7 +1327,7 @@ def list_sessions_rich(
     rows to those surfaces before LIMIT/OFFSET. ``workspace_key``: the ``hermes -c`` folder rule."""
     holder.flush_for_read()  # rows carry token/cost totals
     where_clauses, params = _session_filter_where(
-        exclude_children=not include_children, top_level_only=top_level_only, source=source, sources=sources, session_key=session_key,
+        exclude_children=not include_children, source=source, sources=sources, session_key=session_key,
         exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
         local_created_sources=local_created_sources, workspace_key=workspace_key,
@@ -1350,10 +1346,11 @@ def list_sessions_rich(
         heads = exclude_superseded_segments(holder, where_clauses, params)
     where_sql = _where_sql(where_clauses)
     # Shared projection head of the three list queries (whitespace is part of the SQL text).
+    preview_expr = _sql_preview_raw() if include_preview else "NULL AS _preview_raw"
     select_head = (
         f"SELECT {_compact_session_cols(holder.db_path.parent) if compact_rows else 's.*'}"
         + ("" if compact_rows else ", COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved")
-        + f",\n                    {_sql_preview_raw()},\n                    "
+        + f",\n                    {preview_expr},\n                    "
     )
     prompt_join = (
         "" if compact_rows else "LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash"
@@ -1439,7 +1436,7 @@ def list_sessions_rich(
     if include_pinned:
         seen_ids = {s["id"] for s in sessions}
         pinned_clauses, pinned_params = _session_filter_where(
-            exclude_children=not include_children, top_level_only=top_level_only, source=source, sources=sources,
+            exclude_children=not include_children, source=source, sources=sources,
             session_key=session_key, exclude_sources=exclude_sources, cwd_prefix=cwd_prefix,
             min_message_count=min_message_count, archived_only=False, include_archived=True,
             include_subagents=include_subagents, local_created_sources=local_created_sources,
@@ -1466,18 +1463,7 @@ def list_sessions_rich(
         from persistence.sqlite.conversation._store.session_list import (
             project_compression_tips as _project_compression_tips,
         )
-        sessions = _project_compression_tips(holder, sessions, compact_rows)
-    if include_child_counts and sessions:
-        ids = [str(s["id"]) for s in sessions]
-        counts = {}
-        for chunk in _id_chunks(ids, _SQL_IN_CHUNK):
-            counts.update({str(row["parent_session_id"]): int(row["child_count"]) for row in holder._read_all(
-                f"SELECT parent_session_id, COUNT(*) AS child_count FROM sessions "
-                f"WHERE parent_session_id IN ({_session_ids_placeholders(chunk)}) GROUP BY parent_session_id", chunk)})
-        for row in sessions:
-            row["child_count"] = counts.get(str(row["id"]), 0)
-            row["has_children"] = row["child_count"] > 0
-
+        sessions = _project_compression_tips(holder, sessions, compact_rows, include_preview=include_preview)
     if heads:
         from persistence.sqlite.conversation._store.local import annotate_local_lineages
         sessions = annotate_local_lineages(sessions, heads)
@@ -1485,6 +1471,26 @@ def list_sessions_rich(
     for s in sessions:
         s["unread"] = session_unread(s)
     return sessions
+
+
+def session_previews_batch(holder: StoreHolder, session_ids: Sequence[str]) -> dict[str, str]:
+    """Return ``{session_id: preview}`` for the requested session ids only (batched under SQLite's variable cap)."""
+    unique = list(dict.fromkeys(str(sid) for sid in (session_ids or ()) if sid))
+    if not unique:
+        return {}
+    from persistence.sqlite._state.common import _shape_preview
+    from persistence.sqlite.conversation._store.sql_common import _id_chunks
+
+    out: dict[str, str] = {}
+    for chunk in _id_chunks(unique):
+        rows = holder._read_all(
+            f"SELECT s.id, {_sql_preview_raw('s.id')} FROM sessions s "
+            f"WHERE s.id IN ({_session_ids_placeholders(chunk)})",
+            list(chunk),
+        )
+        for row in rows:
+            out[str(row["id"])] = _shape_preview(row["_preview_raw"])
+    return out
 
 
 def session_lifecycle_statuses(holder: StoreHolder, session_ids: list[str]) -> dict[str, str]:
@@ -1603,12 +1609,11 @@ def session_count(
     holder: StoreHolder, source: str | None = None, sources: list[str] | None = None, cwd_prefix: str | None = None,
     min_message_count: int = 0, include_archived: bool = False, archived_only: bool = False,
     exclude_children: bool = False, exclude_sources: list[str] | None = None, include_subagents: bool = False,
-    top_level_only: bool = False,
     local_created_sources: Sequence[str] | None = None,
 ) -> int:
     """Count sessions with list_sessions_rich's filters so a paired "load more" total matches."""
     where_clauses, params = _session_filter_where(
-        exclude_children=exclude_children, top_level_only=top_level_only, source=source, sources=sources,
+        exclude_children=exclude_children, source=source, sources=sources,
         exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
         local_created_sources=local_created_sources,

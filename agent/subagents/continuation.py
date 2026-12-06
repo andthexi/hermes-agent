@@ -164,7 +164,7 @@ def _start(
     """Rebuild, hydrate and dispatch the continued child: ``(tool result JSON, None)`` or ``(None, error)`` when
     it was refused before anything ran."""
     from agent.subagents.spawn import (
-        DEFAULT_MAX_ITERATIONS, _build_children, _oneshot_spawn_budget, _parent_live_home,
+        _build_children, _oneshot_spawn_budget, _parent_live_home,
     )
     from agent.subagents.batch import _Batch, _capture_origin, _run_batch
     from agent.subagents.live_log import create_live_transcripts
@@ -193,7 +193,7 @@ def _start(
             [{"goal": spec["goal"], "context": spec.get("context"),
               **({"max_iterations": spec["max_iterations"]} if "max_iterations" in spec else {})}],
             [None], [route], top_role="leaf",
-            max_iterations=delegate_tool_config._load_config().get("max_iterations", DEFAULT_MAX_ITERATIONS), parent_agent=parent_agent,
+            max_iterations=delegate_tool_config._get_max_iterations(), parent_agent=parent_agent,
             live_deleg_id=live_id, live_writers=writers,
             rebuild=[{"toolsets": spec.get("toolsets") or None, "model": spec.get("model") or route.creds["model"],
                       "subagent_id": sid, "session_id": session_id, "expect_endpoint": spec.get("endpoint")}],

@@ -162,13 +162,15 @@ export function getHermesConfigRecord(
   { includeDefaults = true, rawSource = false }: { includeDefaults?: boolean; rawSource?: boolean } = {}
 ): Promise<HermesConfigRecord> {
   return fetchBoundConfigRecord(profile, {
-    path: rawSource ? '/api/config?raw_source=true' :
-      includeDefaults ? '/api/config' : '/api/config?include_defaults=false'
+    path: rawSource
+      ? '/api/config?raw_source=true'
+      : includeDefaults ? '/api/config' : '/api/config?include_defaults=false'
   })
 }
 
-export function getHermesConfigDefaults(): Promise<HermesConfigRecord> {
-  return fetchBoundConfigRecord(undefined, {
+/** `profile` binds the read to the backend a following saveHermesConfig (reset) writes to. */
+export function getHermesConfigDefaults(profile?: ProfileScope): Promise<HermesConfigRecord> {
+  return fetchBoundConfigRecord(profile, {
     path: '/api/config/defaults',
     timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
   })
@@ -184,13 +186,18 @@ export function getHermesConfigSchema(profile?: ProfileScope): Promise<ConfigSch
 export function saveHermesConfig(
   config: HermesConfigRecord,
   profile?: ProfileScope,
-  { preserveLanguage = false, unsetPaths = [] }: { preserveLanguage?: boolean; unsetPaths?: string[] } = {}
+  { preserveLanguage = false, unsetPaths = [], unset = [] }: {
+    preserveLanguage?: boolean
+    unsetPaths?: string[]
+    /** Literal personality-entry segments, distinct from general escaped dotted unsets. */
+    unset?: readonly (readonly string[])[]
+  } = {}
 ): Promise<{ ok: boolean }> {
   return window.hermesDesktop.api<{ ok: boolean }>({
     ...resolveConfigWriteScope(config, profile),
     path: preserveLanguage ? '/api/config?preserve_language=true' : '/api/config',
     method: 'PUT',
-    body: { config, write_mode: 'explicit_patch', unset_paths: unsetPaths }
+    body: { config, write_mode: 'explicit_patch', unset_paths: unsetPaths, ...(unset.length > 0 ? { unset } : {}) }
   })
 }
 

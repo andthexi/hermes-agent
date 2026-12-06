@@ -6,20 +6,6 @@ import pytest
 
 
 @pytest.fixture
-def authenticated_web_client(monkeypatch, _isolate_hermes_home):
-    try:
-        from starlette.testclient import TestClient
-    except ImportError:
-        pytest.skip("fastapi/starlette not installed")
-
-    from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
-
-    client = TestClient(app)
-    client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
-    return client
-
-
-@pytest.fixture
 def all_assignees_spawnable(monkeypatch):
     """Pretend every assignee maps to a real Hermes profile.
 

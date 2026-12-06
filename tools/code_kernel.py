@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from agent import deadline as agent_deadline
+from tools.code_execution_rpc import dispatch_sandbox_call
 from tools.code_execution_policy import intersect_sandbox_helpers as _intersect_sandbox_helpers
 from tools.context import current_exact_tool_scope, exact_tool_scope, prompt_callback_accessors
 from tools.terminal_tool_result import _cwd_fallback_note
@@ -334,8 +335,6 @@ class CellAuthority:
             return self.ctx.copy().run(self._invoke, tool_name, tool_args)
 
     def _invoke(self, tool_name: str, tool_args: dict) -> str:
-        from tools.calls import handle_function_call
-        from tools.file_tools_read_tracking import programmatic_file_read
         previous = None
         if self._callbacks:
             try:
@@ -352,8 +351,8 @@ class CellAuthority:
                 identity["turn_id"] = self.turn_id
             if self.conversation_id is not None:
                 identity["conversation_id"] = self.conversation_id
-            with exact_tool_scope(self.allowed_tools), programmatic_file_read():
-                return handle_function_call(tool_name, tool_args, task_id=self.task_id, **identity)
+            with exact_tool_scope(self.allowed_tools):
+                return dispatch_sandbox_call(tool_name, tool_args, self.task_id, **identity)
         finally:
             if previous is not None:
                 try:

@@ -268,7 +268,6 @@ def _list_entry(holder: StoreHolder, row: Mapping[str, Any], *, compact: bool = 
         lineage_ids=_ids(row.get("_lineage_ids") or ()),
         continuation_kind=row.get("continuation_kind"),
         compact=compact,
-        child_count=row.get("child_count"), child_kind=row.get("kind"),
     )
 
 
@@ -889,6 +888,7 @@ class SQLiteSessionRepository:
         window: SessionWindow = SessionWindow(limit=20),
         *,
         compact_rows: bool = False,
+        include_preview: bool = True,
     ) -> tuple[SessionListEntry, ...]:
         holder = self._store.holder()
         with refusals(holder):
@@ -896,23 +896,23 @@ class SQLiteSessionRepository:
                 sources=_listed(query.sources), exclude_sources=_listed(query.exclude_sources),
                 cwd_prefix=query.cwd_prefix, limit=_sql_limit(window), offset=window.offset,
                 include_children=query.include_children, min_message_count=query.min_message_count,
-                top_level_only=query.top_level_only, include_child_counts=query.include_child_counts,
                 project_compression_tips=query.project_compression_tips,
                 order_by_last_active=query.order is SessionOrder.LAST_ACTIVE, include_archived=query.include_archived,
                 archived_only=query.archived_only, id_query=query.id_query, search_query=query.search_text,
                 compact_rows=compact_rows, include_pinned=query.include_pinned, session_key=query.session_key,
                 include_hidden=query.include_hidden, include_subagents=query.include_subagents,
                 local_created_sources=_optional_list(query.local_created_sources), workspace_key=query.workspace_key,
+                include_preview=include_preview,
             )
         return tuple(_list_entry(holder, row, compact=compact_rows) for row in rows)
 
-    def list_children(self, parent_session_id: SessionId, *, include_archived: bool = True) -> tuple[SessionListEntry, ...]:
-        from persistence.sqlite.conversation._store.session_tree import list_session_children
+    def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        from persistence.sqlite.conversation._store.sessions import session_previews_batch
 
         holder = self._store.holder()
-        with refusals(holder, parent_session_id):
-            rows = list_session_children(holder, parent_session_id, include_archived=include_archived)
-        return tuple(_list_entry(holder, row, compact=True) for row in rows)
+        with refusals(holder):
+            raw = session_previews_batch(holder, [str(sid) for sid in session_ids])
+        return {SessionId(sid): preview for sid, preview in raw.items()}
 
     def search_sessions(
         self,
@@ -974,7 +974,6 @@ class SQLiteSessionRepository:
                 sources=_listed(query.sources), cwd_prefix=query.cwd_prefix, min_message_count=query.min_message_count,
                 include_archived=query.include_archived, archived_only=query.archived_only,
                 exclude_children=query.exclude_children, exclude_sources=_listed(query.exclude_sources),
-                top_level_only=query.top_level_only,
                 include_subagents=query.include_subagents, local_created_sources=_optional_list(query.local_created_sources),
             ))
 

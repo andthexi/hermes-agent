@@ -9,6 +9,7 @@ helpers are reached via the late-binding seam so monkeypatching keeps working.
 import asyncio
 import contextlib
 import json
+import os
 import re
 import sqlite3
 import time
@@ -18,6 +19,8 @@ from typing import Annotated, Callable, List, Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
+
+from tui_gateway import git_probe
 
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
@@ -29,7 +32,7 @@ from hermes_cli.web_routers._common import (
     CORRUPT_STORE_DETAIL, corrupt_store_as_status, corrupt_store_status, log as _log, destructive_profile, http_failure,
     is_transient_store_error,
 )
-from persistence.conversation.messages import TranscriptRead, TranscriptView
+from persistence.conversation.messages import TranscriptCursor, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow
 from persistence.core.errors import CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
 from persistence.core.health import StorageState
@@ -148,9 +151,13 @@ def _csv(value: Optional[str]) -> list[str]:
 
 
 def _is_active(row: dict, now: float) -> bool:
+    if row.get("ended_at") is not None:
+        return False
+    last_active = row["last_active"] if "last_active" in row else row.get("started_at")
     return (
-        row.get("ended_at") is None
-        and (now - row.get("last_active", row.get("started_at", 0))) < _ACTIVE_WINDOW_S)
+        isinstance(last_active, (int, float))
+        and not isinstance(last_active, bool)
+        and (now - last_active) < _ACTIVE_WINDOW_S)
 
 
 @contextlib.contextmanager
@@ -226,7 +233,7 @@ def get_sessions(
     limit: int = Query(20, ge=0, le=100), offset: int = Query(0, ge=0), min_messages: int = 0,
     archived: str = "exclude", order: str = "created", source: str | None = None, sources: str | None = None,
     exclude_sources: str | None = None, cwd_prefix: str | None = None, full: bool = False,
-    tree: bool = False, profile: Optional[str] = None):
+    profile: Optional[str] = None):
     """List sessions.
 
     ``order=recent`` sorts by latest activity across the compression chain, so
@@ -262,19 +269,12 @@ def get_sessions(
                 limit=limit,
                 offset=offset,
                 order_by_last_active=order == "recent",
-                # Tree mode keeps roots and their direct-child counts visible;
-                # normal mode retains the compression-tip projection.
-                include_children=not tree,
-                top_level_only=tree,
-                project_compression_tips=not tree,
-                include_child_counts=tree,
                 # Skip the system_prompt blob inside SQLite too (pairs with
                 # _strip_session_list_rows below).
                 compact_rows=not full,
                 include_pinned=True,
                 **scope)
-            total = store.sessions.count_sessions(SessionCountQuery(
-                **_listing_filters(**scope), exclude_children=not tree, top_level_only=tree))
+            total = store.sessions.count_sessions(SessionCountQuery(**_listing_filters(**scope), exclude_children=True))
             now = time.time()
             row_profile = profile_name or _cron_default_profile()
             for s in sessions:
@@ -284,10 +284,6 @@ def get_sessions(
                 # SQLite stores the flags as 0/1; expose real JSON booleans.
                 s["archived"] = bool(s.get("archived"))
                 s["pinned"] = bool(s.get("pinned"))
-                if tree:
-                    s["kind"] = "root"
-                    s["child_count"] = int(s.get("child_count") or 0)
-                    s["has_children"] = s["child_count"] > 0
             if not full:
                 _strip_session_list_rows(sessions)
             # ``storage`` tells an empty page apart from an unreadable store (#72046); same
@@ -642,43 +638,19 @@ async def get_session_stats(profile: Optional[str] = None):
     return await asyncio.to_thread(_with_db, profile, _stats, read_only=True)
 
 
-@manage_router.get("/api/sessions/{session_id}/children")
-async def get_session_children(session_id: str, profile: Optional[str] = None):
-    """Return direct child metadata for the Dashboard session tree."""
-    def _lookup(store):
-        sid = _resolve_session_id(store, session_id)
-        if not sid or not store.sessions.get(sid):
-            return None
-        return sid, [entry.as_list_row() for entry in store.sessions.list_children(sid)]
-
-    result = await asyncio.to_thread(_with_db, profile, _lookup, read_only=True)
-    if result is None:
-        raise HTTPException(status_code=404, detail=_NOT_FOUND)
-    sid, children = result
-    now = time.time()
-    row_profile = _cron_profile_home(profile)[0] if profile else _cron_default_profile()
-    for child in children:
-        child["is_active"] = _is_active(child, now)
-        child["profile"] = row_profile
-        child["is_default_profile"] = row_profile == "default"
-        child["archived"] = bool(child.get("archived"))
-        child["pinned"] = bool(child.get("pinned"))
-        child["child_count"] = int(child.get("child_count") or 0)
-        child["has_children"] = child["child_count"] > 0
-        child.pop("model_config", None)
-        child.pop("system_prompt", None)
-        child.pop("system_prompt_hash", None)
-    return {"parent_session_id": sid, "children": children}
-
-
 @manage_router.get("/api/sessions/{session_id}")
 async def get_session_detail(session_id: str, profile: Optional[str] = None):
     def _detail(store):
         sid = _resolve_session_id(store, session_id)
-        record = store.sessions.get(sid) if sid else None
-        if record is None:
-            raise HTTPException(status_code=404, detail=_NOT_FOUND)
-        session = record.as_session_row()
+        entry = store.sessions.summary(sid) if sid and hasattr(store.sessions, "summary") else None
+        if entry is not None:
+            session = entry.as_list_row()
+            session["is_active"] = _is_active(session, time.time())
+        else:
+            record = store.sessions.get(sid) if sid else None
+            if record is None:
+                raise HTTPException(status_code=404, detail=_NOT_FOUND)
+            session = record.as_session_row()
         # Always stamp the owner: unowned default-profile rows made multi-profile
         # clients resolve them to whichever gateway happened to be active.
         session["profile"] = _serving_profile(profile)
@@ -695,7 +667,19 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None):
             session["scheduler_owned"] = owned
         return session
 
-    return await asyncio.to_thread(_with_db, profile, _detail, read_only=True)
+    def _detail_with_repo_root():
+        session = _with_db(profile, _detail, read_only=True)
+        cwd = (session.get("cwd") or "").strip()
+        if cwd and "\x00" not in cwd and os.path.isabs(cwd):
+            # Mirror `tui_gateway/project_tree.py:_session_repo_root` outside the
+            # SQLite connection so single-row S5 delta reads on linked worktrees
+            # carry the common repo root even when SQLite `git_repo_root` is NULL.
+            info = git_probe.resolve(cwd)
+            if info and info.get("repo_root"):
+                session["git_repo_root"] = info["repo_root"]
+        return session
+
+    return await asyncio.to_thread(_detail_with_repo_root)
 
 
 @manage_router.get("/api/sessions/{session_id}/mutation-snapshot")
@@ -870,57 +854,89 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     return project_history_commentary(projected_messages, home=home)
 
 
+def _parse_before_cursor(
+    before_cursor: Optional[str],
+    *,
+    order: Optional[str],
+    offset: int,
+    view: TranscriptView,
+) -> Optional[TranscriptCursor]:
+    if before_cursor is None:
+        return None
+    if order == "oldest":
+        raise HTTPException(status_code=400, detail="before_cursor is incompatible with order=oldest")
+    if offset > 0:
+        raise HTTPException(status_code=400, detail="before_cursor is incompatible with offset")
+    try:
+        parsed = TranscriptCursor.decode(before_cursor)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if parsed.view is not view:
+        raise HTTPException(status_code=400, detail="before_cursor view does not match include_compacted")
+    return parsed
+
+
 @manage_router.get("/api/sessions/{session_id}/messages")
 async def get_session_messages(
     session_id: str, profile: Optional[str] = None, limit: Optional[int] = Query(None, ge=0),
     offset: int = Query(0, ge=0), order: Optional[str] = Query(None),
-    exact: bool = False, include_compacted: bool = Query(False), inline_images: bool = Query(True),
-    tool_preview_chars: _ToolPreviewChars = None):
+    include_compacted: bool = Query(False), inline_images: bool = Query(True),
+    tool_preview_chars: _ToolPreviewChars = None,
+    before_cursor: Optional[str] = None):
     if order not in (None, "oldest", "latest"):
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
+    view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
+    parsed_cursor = _parse_before_cursor(before_cursor, order=order, offset=offset, view=view)
 
     def _read(store):
         sid = _resolve_session_id(store, session_id)
         if not sid:
             return None
-        # The session-tree expansion endpoint needs the exact selected segment;
-        # normal transcript views continue to follow compression descendants.
-        if not exact:
-            sid = store.lineage.resolve_resume_target(sid)
+        sid = store.lineage.resolve_resume_target(sid)
         # Always page (an omitted limit used to load whole transcripts). Explicit
         # pagination anchors at the start; the default view is the latest page.
-        default_page = limit is None
-        latest_page = order == "latest" or (order is None and default_page)
-        _limit = 500 if default_page else min(limit, 500)
+        default_page = limit is None and parsed_cursor is None
+        latest_page = order == "latest" or parsed_cursor is not None or (order is None and default_page)
+        _limit = 500 if limit is None else min(limit, 500)
         # Include compression-ancestor messages so the REST transcript
         # matches the gateway's session.resume (which uses
         # include_ancestors=True). Without this, the desktop's REST
         # prefetch only shows the child continuation's messages after a
         # compression rotation, hiding the pre-compaction transcript
         # (#51058).
-        rows = store.messages.read_transcript(sid, TranscriptRead(
-            view=TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE, limit=_limit,
-            offset=offset, latest=latest_page, include_lineage=True,
+        page = store.messages.read_transcript_page(sid, TranscriptRead(
+            view=view, limit=_limit, offset=offset, latest=latest_page,
+            before_cursor=parsed_cursor, include_lineage=True,
             tool_preview_chars=tool_preview_chars))
-        return sid, _limit, [row.as_wire_row() for row in rows]
+        return sid, _limit, latest_page, [row.as_wire_row() for row in page.rows], page.has_more, page.next_cursor
 
-    result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
+    try:
+        result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     if result is None:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
-    sid, _limit, messages = result
+    sid, _limit, latest_page, messages, has_more, next_cursor = result
     projected_messages = await asyncio.to_thread(
         _project_for_display, messages, home=_history_profile_home(profile),
         inline_images=inline_images)
+    pagination = {
+        "limit": _limit,
+        "offset": offset,
+        "order": order or ("latest" if latest_page else "oldest"),
+        "returned": len(projected_messages),
+    }
+    if latest_page:
+        pagination["has_more"] = has_more
+        pagination["next_cursor"] = next_cursor.encode() if next_cursor is not None else None
     return {
         "session_id": sid,
         # The same stamp list rows carry, so the Desktop keys a page under the
         # owner it already routes the session by.
         "profile": _serving_profile(profile),
         "messages": projected_messages,
-        "pagination": {
-            "limit": _limit, "offset": offset,
-            "order": order or ("latest" if limit is None else "oldest"),
-            "returned": len(projected_messages)}}
+        "pagination": pagination,
+    }
 
 
 def _timeline_session_id(store, session_id: str, owner: str) -> str:

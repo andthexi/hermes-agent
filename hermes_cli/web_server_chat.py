@@ -238,8 +238,9 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
     """
     from hermes_cli.dashboard_auth.native_http import HEADER, authenticate_native_ws, redeem_audio_ws
     from hermes_cli.web_server import _SESSION_TOKEN, app
+    from hermes_cli.web_server_boundary import _PLUGIN_WS_PROTOCOL
     from hermes_cli.browser_credential import generation_of
-    from hermes_cli.web_session_sockets import OWN_TICKET_SOCKETS, track
+    from hermes_cli.web_session_sockets import OWN_TICKET_SOCKETS, authenticate_plugin_ws, track
     auth_required = bool(getattr(app.state, "auth_required", False))
     # The Webapp's own rules (socket tickets on the loopback gate, the server's credential only where
     # its spawned clients dial) apply on its listener; the standalone dashboard and serve keep main's.
@@ -254,6 +255,11 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
             return "native_invalid", "native"
         ws._hermes_auth_identity = {"user_id": grant["subject"], "provider": "local"}
         return None, "native"
+    plugin_principal = authenticate_plugin_ws(ws)
+    if plugin_principal is not None:
+        ws._hermes_auth_identity = dict(plugin_principal)
+        ws._hermes_ws_subprotocol = _PLUGIN_WS_PROTOCOL
+        return None, "plugin-ticket"
     grant = redeem_audio_ws(ws)
     if grant is not None:
         ws._hermes_auth_identity = {"user_id": grant["subject"], "provider": "local"}
@@ -509,6 +515,7 @@ def _resolve_chat_argv(
     in-memory gateway, whose own cwd is the dashboard's launch dir).
     """
     from hermes_cli.web_server_profiles import _config_profile_scope, _resolve_profile_dir
+    from hermes_cli.web_server_sessions import _open_session_db_for_profile, _session_latest_descendant
     from hermes_cli.main import PROJECT_ROOT
     from hermes_cli.main_tui_launch import _apply_tui_python_env, _make_tui_argv
 
@@ -555,10 +562,15 @@ def _resolve_chat_argv(
     env["HERMES_TUI_DASHBOARD"] = "1"
 
     if resume:
-        # Dashboard session-tree selection is explicit: keep the selected
-        # segment instead of silently following its compression descendant.
+        resume_profile = requested if profile_dir is not None else None
+        store = _open_session_db_for_profile(resume_profile, read_only=True)
+        try:
+            latest_resume, _latest_path = _session_latest_descendant(resume, store)
+        finally:
+            store.close()
+        if latest_resume:
+            resume = latest_resume
         env["HERMES_TUI_RESUME"] = resume
-        env["HERMES_TUI_EXACT_RESUME"] = "1"
 
     if sidecar_url:
         env["HERMES_TUI_SIDECAR_URL"] = sidecar_url

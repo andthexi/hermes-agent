@@ -493,15 +493,11 @@ def _listing_filters(*, source=None, sources=None, exclude_sources=None, cwd_pre
 
 
 def _session_rows(store, *, limit: int, offset: int = 0, order_by_last_active: bool = False,
-                  compact_rows: bool = False, include_pinned: bool = False, include_children: bool = False,
-                  project_compression_tips: bool = True, top_level_only: bool = False,
-                  include_child_counts: bool = False, **filters) -> list:
+                  compact_rows: bool = False, include_pinned: bool = False, **filters) -> list:
     """The listing's row dicts on the storage handle ``store`` for :func:`_listing_filters`' ``filters``."""
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
 
     query = SessionQuery(**_listing_filters(**filters), include_pinned=include_pinned,
-                         include_children=include_children, project_compression_tips=project_compression_tips,
-                         top_level_only=top_level_only, include_child_counts=include_child_counts,
                          order=SessionOrder.LAST_ACTIVE if order_by_last_active else SessionOrder.STARTED_AT)
     entries = store.sessions.list_sessions(query, SessionWindow(limit=limit, offset=offset), compact_rows=compact_rows)
     return [entry.as_list_row() for entry in entries]

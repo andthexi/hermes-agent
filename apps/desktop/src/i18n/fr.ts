@@ -20,6 +20,7 @@ import { frModelSettings } from './fr_model_settings'
 import { frNotices } from './fr_notices'
 import { frNotifications } from './fr_notifications'
 import { frOnboarding } from './fr_onboarding'
+import { frPersonalities } from './fr_personalities'
 import { frPluginPreviewAccess } from './fr_plugin_preview_access'
 import { frPluginUpdate } from './fr_plugin_update'
 import { frPluginUpdateAll } from './fr_plugin_update_all'
@@ -381,6 +382,11 @@ export const frOverrides = {
     on: 'Activé',
     off: 'Désactivé'
   },
+  chatAgentChip: {
+    hideAgentName: 'Masquer le nom de l’agent',
+    showAgentName: 'Afficher le nom de l’agent'
+  },
+
   fileMenu: {
     revealFinder: 'Afficher dans le Finder',
     revealExplorer: "Afficher dans l'Explorateur de fichiers",
@@ -702,6 +708,7 @@ export const frOverrides = {
   },
   settings: {
     memoryLayers: frMemoryLayers,
+    personalities: frPersonalities,
     subpages: {
       appearanceTheme: 'Thème',
       appearanceTypography: 'Typographie',
@@ -1686,7 +1693,11 @@ export const frOverrides = {
       updateAllRunning: 'Mise à jour de toutes les instances…',
       updateAllDone: 'Mises à jour envoyées',
       updateAllFailed: "L'envoi groupé des mises à jour a échoué",
+      updateAllConfirmTitle: 'Mettre à jour Hermes partout ?',
+      updateAllConfirmDesc:
+        'Hermes est mis à jour et redémarré sur chacun d’eux. Les tours en cours s’arrêtent jusqu’à son retour.',
       updateSkippedCloud: 'Gérée par Hermes Cloud',
+      updateSkippedTargetChanged: 'Non mise à jour : elle pointe désormais vers une autre adresse que celle confirmée',
       kindLocal: 'Locale',
       kindRemote: 'Gateway distante',
       kindCloud: 'Hermes Cloud',
@@ -2995,6 +3006,18 @@ export const frOverrides = {
     }
   },
   messaging: {
+    sections: { setUp: 'Configuré', notSetUp: 'Non configuré' },
+    manage: 'Gérer',
+    setUp: 'Configurer',
+    filter: 'Filtrer',
+    filterShow: 'Afficher',
+    clearSearch: 'Effacer la recherche',
+    waitingChip: count => `${count} en attente`,
+    turnOn: name => `Activer ${name}`,
+    noChanges: 'Aucune modification à enregistrer',
+    emptyTitle: 'Aucune plateforme de messagerie trouvée',
+    emptyQuery: query => `Aucune plateforme ne correspond à « ${query} ».`,
+    emptyBody: 'Essayez une autre recherche ou un autre filtre.',
     catalog: {
       sectionTitle: 'Disponibles à installer',
       badges: { official: 'Officiel', verified: 'Vérifié' },
@@ -3053,6 +3076,8 @@ export const frOverrides = {
     replaceValue: 'Remplacer la valeur actuelle',
     openDocs: 'Ouvrir la documentation',
     clearField: key => `Effacer ${key}`,
+    clearConfirmTitle: key => `Effacer ${key} ?`,
+    clearConfirmDesc: platform => `${platform} perd cette valeur enregistrée. Collez-la à nouveau pour la restaurer.`,
     addListEntry: 'Ajouter',
     removeListEntry: 'Retirer',
     listEntryPlaceholder: 'Saisir un identifiant',
@@ -3107,6 +3132,9 @@ export const frOverrides = {
       linkedAccounts: 'Comptes associés',
       unlink: 'Dissocier',
       unlinkFailed: 'Impossible de dissocier ce compte',
+      unlinkConfirmTitle: 'Dissocier ce compte ?',
+      unlinkConfirmDesc: (account, platform) =>
+        `${account} ne pourra plus écrire à Hermes sur ${platform} tant qu’il n’est pas de nouveau associé.`,
       stepOpen: (platform: string) => `1. Scannez le code avec votre téléphone ou ouvrez le bot dans ${platform}.`,
       stepSend: '2. Envoyez ce message au bot depuis le compte à associer :',
       open: (platform: string) => `Ouvrir ${platform}`,
@@ -3810,6 +3838,7 @@ export const frOverrides = {
     showMoreIn: (count, label) => `Afficher ${count} de plus dans ${label}`,
     loading: 'Chargement…',
     loadMore: 'Charger plus',
+    loadOlder: 'Charger plus anciens',
     loadCount: step => `Charger ${step} de plus`,
     messageCount: count => `${count} ${count === 1 ? 'message' : 'messages'}`,
     toolCallCount: count => `${count} ${count === 1 ? "appel d'outil" : "appels d'outil"}`,
@@ -4128,6 +4157,8 @@ export const frOverrides = {
     showStack: 'Afficher la pile d’état',
     agents: 'Agents',
     background: count => `${count} arrière-plan`,
+    backgroundTask: 'Tâche en arrière-plan',
+    subagent: 'Sous-agent',
     goalActive: 'Objectif actif',
     goalBlocked: 'Objectif bloqué',
     goalDone: 'Objectif terminé',
@@ -4276,6 +4307,10 @@ export const frOverrides = {
       branchOffFrom: base => `Nouvelle branche à partir de ${base}`,
       switchTo: branch => `Basculer vers ${branch}`,
       switchFailed: branch => `Impossible de basculer vers ${branch}`,
+      branchInFolder: (branch, folder) => `${branch}, extraite dans ${folder}`,
+      sessionBranches: count => (count === 1 ? '1 branche' : `${count} branches`),
+      sessionBranchesTitle: 'Branches sur lesquelles travaille ce chat',
+      mainLane: 'Ce chat',
       worktrees: 'Worktrees'
     }
   },
@@ -4718,6 +4753,16 @@ export const frOverrides = {
       viewAllLogs: 'Voir tous les journaux →',
       messagingPlatforms: 'Plateformes de messagerie',
       machineStatus: (machine, status) => `État de ${machine} : ${status}`,
+
+      address: 'Adresse',
+      deviceActions: device => `Détails et actions de l’appareil : ${device}`,
+      expandAgentsFor: device => `Développer les agents de ${device}`,
+      collapseAgentsFor: device => `Réduire les agents de ${device}`,
+      openInSettings: 'Ouvrir dans les réglages',
+      ordering: 'Ordre',
+      troubleshootConnection: 'Résoudre les problèmes de connexion',
+      viewActivity: 'Voir l’activité',
+      reconnectDevice: 'Reconnecter cet appareil',
       checkAgain: 'Vérifier à nouveau',
       switchToMachine: 'Passer à cette passerelle',
       machineSettings: 'Passerelles',
@@ -5631,6 +5676,7 @@ export const frOverrides = {
     setProfileFailed: 'Échec de la définition du profil',
     sttDisabled: 'La reconnaissance vocale est désactivée dans les paramètres.',
     stopFailed: "Échec de l'arrêt",
+    stopRetry: 'Réessayer',
     regenerateFailed: 'Échec de la régénération',
     editFailed: 'Échec de la modification',
     editTurnUnavailable:

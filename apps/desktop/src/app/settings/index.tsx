@@ -79,6 +79,7 @@ import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from './provider
 import { redesignSettingsLabels, settingsNavigationPresentation } from './redesign-navigation'
 import { redesignNavigationCopy } from './redesign-navigation-copy'
 import { SessionsSettings } from './sessions-settings'
+import { SettingsHome } from './settings-home'
 import { SettingsSubpageHeader } from './subpage-navigation'
 import { resolveSettingsSubpage, settingsSubpageIcon, settingsSubpages } from './subpages'
 import { SystemSettings } from './system'
@@ -144,6 +145,33 @@ function settingsHeroArt(
   }
 
   return view === 'billing' && (billingView === 'overview' || !canViewPlans) ? 'stream' : undefined
+}
+
+/** The rail's Settings destination is the home: /settings with no tab, or an explicit `tab=home`. */
+function showsSettingsHome(simplified: boolean, requestedTab: string | null): boolean {
+  return simplified && (requestedTab === null || requestedTab === 'home')
+}
+
+/** Home draws no hero band; every detail page keeps the one it had. */
+function settingsSurfaceHero(
+  home: boolean,
+  simplified: boolean,
+  view: SettingsViewId,
+  billingView: BillingSubView,
+  canViewPlans: boolean
+): PageHeroArt | undefined {
+  return home ? undefined : settingsHeroArt(simplified, view, billingView, canViewPlans)
+}
+
+function recordSettingsUse(home: boolean, view: SettingsViewId) {
+  if (!home) {
+    recordFeatureUse(settingsArea(view))
+  }
+}
+
+/** The home replaces the detail shell on the same route; classic never takes this branch. */
+function SettingsSurface({ children, home }: { children: ReactNode; home: boolean }) {
+  return home ? <SettingsHome /> : <>{children}</>
 }
 
 /** The column, and with a band the band's containing block before the content that paints over it. */
@@ -248,7 +276,6 @@ function SettingsSearchButton() {
     </Tip>
   )
 }
-
 
 interface SettingsPageContentProps {
   activeConnectionId: string | null
@@ -437,6 +464,9 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
   const { hash, pathname, search } = useLocation()
   useSettingsTypeToSearch()
 
+  // Every `?tab=<section>` URL keeps rendering its detail page untouched.
+  const requestedTab = new URLSearchParams(search).get('tab')
+  const showsHome = showsSettingsHome(simplified, requestedTab)
   // MCP moved out of Settings into Capabilities. Keep old `/settings?tab=mcp`
   // deep links working — `useRouteEnumParam` would silently coerce the unknown
   // tab to the default view otherwise. (`tab=plugins` is live: Settings ▸
@@ -455,7 +485,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
     (simplified ? 'billing' : 'config:model') as SettingsViewId
   )
 
-  useEffect(() => recordFeatureUse(settingsArea(activeView)), [activeView])
+  useEffect(() => recordSettingsUse(showsHome, activeView), [activeView, showsHome])
   const params = new URLSearchParams(search)
   const requestedSubpage = params.get('page')
   const subpage = resolveSettingsSubpage(activeView, params)
@@ -543,11 +573,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
 
   const importInputRef = useRef<HTMLInputElement | null>(null)
 
-  const { exportConfig, importConfig, resetConfig } = useConfigTransfer(
-    importInputRef,
-    onConfigSaved,
-    scopeProfile || undefined
-  )
+  const { exportConfig, importConfig, resetConfig } = useConfigTransfer(importInputRef, onConfigSaved)
 
   const webAccessAvailable = useWebAccessAvailable()
 
@@ -865,25 +891,27 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
             titleAction={<SettingsSearchButton />}
           />
         )}
-        <SettingsMain hero={settingsHeroArt(simplified, activeView, billingView, canViewPlans)}>
+        <SettingsMain hero={settingsSurfaceHero(showsHome, simplified, activeView, billingView, canViewPlans)}>
           <ClassicCommandCenterTabRedirect simplified={simplified} view={activeView} />
-          <SettingsBreadcrumbContext.Provider value>
-            <SystemStatusItemsContext.Provider value={statusItems}>
-              {headerGroup && (
-                <SettingsSubpageHeader
-                  child={headerChild}
-                  description={pageDescription}
-                  group={headerGroup}
-                  groupNavigable={headerGroupNavigable}
-                />
-              )}
-              {needsSubpageRedirect ? (
-                <Navigate replace to={{ hash, pathname, search: `?${subpageSearch}` }} />
-              ) : (
-                activeSettingsContent
-              )}
-            </SystemStatusItemsContext.Provider>
-          </SettingsBreadcrumbContext.Provider>
+          <SettingsSurface home={showsHome}>
+            <SettingsBreadcrumbContext.Provider value>
+              <SystemStatusItemsContext.Provider value={statusItems}>
+                {headerGroup && (
+                  <SettingsSubpageHeader
+                    child={headerChild}
+                    description={pageDescription}
+                    group={headerGroup}
+                    groupNavigable={headerGroupNavigable}
+                  />
+                )}
+                {needsSubpageRedirect ? (
+                  <Navigate replace to={{ hash, pathname, search: `?${subpageSearch}` }} />
+                ) : (
+                  activeSettingsContent
+                )}
+              </SystemStatusItemsContext.Provider>
+            </SettingsBreadcrumbContext.Provider>
+          </SettingsSurface>
         </SettingsMain>
       </OverlaySplitLayout>
     </OverlayView>

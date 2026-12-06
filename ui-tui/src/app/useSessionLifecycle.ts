@@ -15,7 +15,7 @@ import type {
 } from '@hermes/shared/gateway-types'
 import { type RefObject, useCallback, useEffect, useMemo, useRef } from 'react'
 
-import { STARTUP_EXACT_RESUME, STARTUP_WORKSPACE_CWD } from '../config/env.js'
+import { STARTUP_WORKSPACE_CWD } from '../config/env.js'
 import { buildSetupRequiredSections, setupRequiredTitle } from '../content/setup.js'
 import { introMsg, toTranscriptMessages } from '../domain/messages.js'
 import { ZERO } from '../domain/usage.js'
@@ -705,18 +705,10 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
           const request = pendingDetach
             ? pendingDetach.then(() =>
                 flight === attachmentFlight.current
-                  ? gw.request<SessionResumeResult>('session.resume', {
-                      cols: colsRef.current,
-                      session_id: id,
-                      exact: STARTUP_EXACT_RESUME
-                    })
+                  ? gw.request<SessionResumeResult>('session.resume', { cols: colsRef.current, session_id: id })
                   : null
               )
-            : gw.request<SessionResumeResult>('session.resume', {
-                cols: colsRef.current,
-                session_id: id,
-                exact: STARTUP_EXACT_RESUME
-              })
+            : gw.request<SessionResumeResult>('session.resume', { cols: colsRef.current, session_id: id })
 
           return request
             .then(raw => {

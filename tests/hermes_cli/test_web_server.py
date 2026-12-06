@@ -14,6 +14,7 @@ from unittest.mock import patch, MagicMock
 
 import pytest
 from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import SessionLineageKind
 from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
 from tests.fixtures.storage_holder import drift_probe_seam, holder_type, raw_holder
 from tests.fixtures.storage_read import session_row, transcript_rows
@@ -273,8 +274,17 @@ class TestWebServerEndpoints:
     """Test the FastAPI REST endpoints using Starlette TestClient."""
 
     @pytest.fixture(autouse=True)
-    def _setup_test_client(self, authenticated_web_client):
-        self.client = authenticated_web_client
+    def _setup_test_client(self, monkeypatch, _isolate_hermes_home):
+        """Create a TestClient; the state DB lives under the test HERMES_HOME."""
+        try:
+            from starlette.testclient import TestClient
+        except ImportError:
+            pytest.skip("fastapi/starlette not installed")
+
+        from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
+
+        self.client = TestClient(app)
+        self.client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
 
     @pytest.mark.requires_wal
     def test_get_sessions_poll_preserves_pending_wal(self):
@@ -921,6 +931,50 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         assert invalid.status_code == 400
         errors = invalid.json()["detail"]["errors"]
         assert [e["index"] for e in errors] == [0] and errors[0]["error"]
+
+
+    def test_latest_descendant_survives_parent_cycle(self):
+        """Regression for the #39140 CTE salvage: a corrupted parent chain
+        that loops (a -> b -> a) must terminate (UNION dedup) instead of
+        recursing forever like UNION ALL would."""
+        db = open_persistence(profile_scope())
+        try:
+            seed_session(db, "cyc-a", "cli")
+            seed_session(db, "cyc-b", "cli", parent_session_id="cyc-a")
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET parent_session_id='cyc-b' WHERE id='cyc-a'"
+            ))
+        finally:
+            db.close()
+
+        resp = self.client.get("/api/sessions/cyc-a/latest-descendant")
+        assert resp.status_code == 200
+        assert resp.json()["session_id"] == "cyc-b"
+
+    def test_latest_descendant_never_resumes_into_a_subagent_or_branch_child(self):
+        """#115092: after a ws_orphan_reap the dashboard resumes the predecessor's newest descendant. A
+        subagent run (``_delegate_from``) or a /branch fork (``_branched_from``) is its own conversation and
+        never listed as a continuation, so following it parks the user's chat in a hidden row; only
+        compression continuations are followed."""
+        db = open_persistence(profile_scope())
+        try:
+            seed_session(db, "primary", "tui")
+            seed_session(db, "primary-sub", "tui", parent_session_id="primary",
+                         lineage_kind=SessionLineageKind.DELEGATE)
+            seed_session(db, "primary-fork", "tui", parent_session_id="primary",
+                         lineage_kind=SessionLineageKind.BRANCH)
+            db.sessions.end("primary", "ws_orphan_reap")
+            assert self.client.get("/api/sessions/primary/latest-descendant").json()["session_id"] == "primary"
+
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET end_reason='compression' WHERE id='primary'"))
+            seed_session(db, "primary-cont", "tui", parent_session_id="primary")
+        finally:
+            db.close()
+
+        resp = self.client.get("/api/sessions/primary/latest-descendant")
+        assert resp.status_code == 200
+        assert resp.json()["session_id"] == "primary-cont"
 
 
     def test_update_hermes_returns_docker_guidance_without_spawning(self, monkeypatch):
@@ -2298,12 +2352,12 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         resp = self.client.get("/api/sessions/default-limit-messages/messages")
         assert resp.status_code == 200
         payload = resp.json()
-        assert payload["pagination"] == {
-            "limit": 500,
-            "offset": 0,
-            "order": "latest",
-            "returned": 500,
-        }
+        assert payload["pagination"]["limit"] == 500
+        assert payload["pagination"]["offset"] == 0
+        assert payload["pagination"]["order"] == "latest"
+        assert payload["pagination"]["returned"] == 500
+        assert payload["pagination"]["has_more"] is True
+        assert isinstance(payload["pagination"]["next_cursor"], str) and payload["pagination"]["next_cursor"]
         assert len(payload["messages"]) == 500
         assert payload["messages"][0]["content"] == "msg 1"
         assert payload["messages"][-1]["content"] == "msg 500"
@@ -4537,25 +4591,6 @@ class TestPtyWebSocket:
         assert sub_a2.sent == [frame]
         # A subscriber on a different channel got nothing.
         assert sub_other.sent == []
-
-
-def test_resolve_chat_argv_preserves_explicit_resume_id(monkeypatch):
-    import hermes_cli.main_tui_launch as tui_launch
-    import hermes_cli.web_server as server
-
-    monkeypatch.setattr(
-        tui_launch,
-        "_make_tui_argv",
-        lambda *_args, **_kwargs: (["node", "fake-tui.js"], Path("/tmp")),
-    )
-    monkeypatch.setattr(server.app.state, "bound_host", "127.0.0.1", raising=False)
-    monkeypatch.setattr(server.app.state, "bound_port", 9119, raising=False)
-
-    _argv, _cwd, env = _web_server_chat._resolve_chat_argv(resume="selected-child-id")
-
-    assert env is not None
-    assert env["HERMES_TUI_RESUME"] == "selected-child-id"
-    assert env["HERMES_TUI_EXACT_RESUME"] == "1"
 
 
 def test_resolve_chat_argv_injects_gateway_ws_url(monkeypatch):

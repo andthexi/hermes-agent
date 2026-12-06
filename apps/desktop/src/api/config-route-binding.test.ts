@@ -6,6 +6,7 @@ import {
   peekConfigReadOrigin,
   retainConfigReadOrigin,
   saveHermesConfig,
+  saveHermesConfigRecord,
   setApiRequestConnection,
   setApiRequestProfile
 } from '@/hermes'
@@ -100,6 +101,28 @@ describe('config read/write route binding', () => {
       unset_paths: []
     })
     expect(puts.filter(call => call[0].connectionId === 'connection-b')).toHaveLength(0)
+  })
+
+  it('keeps general raw unsets distinct from literal personality-entry removals', async () => {
+    const owner = { connectionId: 'connection-a', profile: 'worker' }
+    await saveHermesConfig({}, owner, {
+      unsetPaths: ['providers.custom.models.literal\\.name'],
+      unset: [['personalities', 'literal.name'], ['agent', 'personalities', 'constructor']]
+    })
+    expect(api).toHaveBeenLastCalledWith(expect.objectContaining({
+      ...owner,
+      method: 'PUT',
+      body: {
+        config: {}, write_mode: 'explicit_patch', unset_paths: ['providers.custom.models.literal\\.name'],
+        unset: [['personalities', 'literal.name'], ['agent', 'personalities', 'constructor']]
+      }
+    }))
+
+    await saveHermesConfigRecord({}, owner, ['desktop.repo_scan_roots'])
+    expect(api).toHaveBeenLastCalledWith(expect.objectContaining({
+      ...owner,
+      body: { config: {}, write_mode: 'explicit_patch', unset_paths: ['desktop.repo_scan_roots'] }
+    }))
   })
 
   it('keeps delayed reads and derived writes isolated for the same profile on two gateways', async () => {

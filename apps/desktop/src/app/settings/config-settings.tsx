@@ -7,7 +7,7 @@ import { useSearchParams } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import { getElevenLabsVoices, getHermesConfigRecord, getHermesConfigSchema, saveHermesConfig } from '@/hermes'
+import { getElevenLabsVoices, getHermesConfigRecord, getHermesConfigSchema } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
@@ -44,7 +44,13 @@ import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 import { PanelEmpty } from '../overlays/panel'
 
 import { advancedSearchEntries as advancedSearchEntriesForPage } from './advanced-search'
-import { type ConfigSettingsDraft, ConfigSettingsDraftContext } from './config-draft'
+import {
+  type ConfigDraftEdit,
+  type ConfigSettingsDraft,
+  ConfigSettingsDraftContext,
+  recordDraftEdit,
+  saveDraftSnapshot
+} from './config-draft'
 import { ConfigFieldsPresentation } from './config-fields-presentation'
 import { ConfigSettingsField } from './config-settings-field'
 import { configSubpageForField } from './config-subpages'
@@ -323,7 +329,9 @@ function ConfigSettingsInner({
           writeScope: owner ?? writeScope ?? scopeProfile,
           version: 0,
           savedVersion: 0,
-          editedPaths: new Set(),
+          editedPaths: new Map(),
+          personalityEdits: [],
+          removals: [],
           queue: Promise.resolve()
         }
       }
@@ -339,7 +347,10 @@ function ConfigSettingsInner({
     void getHermesConfigRecord(requestScope, { rawSource: true })
       .then(source => {
         if (!cancelled) {
-          setRawConfig(source)
+          // A read finishing after a newer list edit must not replace that raw intent.
+          const pending = draft.current
+          const patch = pending ? explicitConfigPatch(pending.config, pending.editedPaths.keys()) : {}
+          setRawConfig(mergeConfigPatch(source, patch))
           setRawConfigStatus('ready')
         }
       })
@@ -350,7 +361,7 @@ function ConfigSettingsInner({
         }
       })
     return () => void (cancelled = true)
-  }, [requestScope, rawConfigRetry])
+  }, [draft, requestScope, rawConfigRetry])
 
   // A profile switch invalidates (but doesn't clear) the shared config query, so
   // the local draft would otherwise keep profile A's data and autosave it into
@@ -405,7 +416,6 @@ function ConfigSettingsInner({
     const snapshot = config
 
     const t = window.setTimeout(() => {
-      const submittedPaths = [...pending.editedPaths]
       // Serialize source patches with this draft so an older in-flight save cannot
       // overwrite a newer edit or re-advance the baseline out of order.
       pending.queue = pending.queue.then(async () => {
@@ -414,26 +424,17 @@ function ConfigSettingsInner({
         }
 
         try {
-          const patch = explicitConfigPatch(snapshot, submittedPaths)
-          const result = await saveHermesConfig(patch, pending.writeScope)
+          const patch = await saveDraftSnapshot(pending, v, snapshot, c.autosaveFailed)
 
-          if (!result.ok) {
-            throw new Error(c.autosaveFailed)
-          }
-
+          // Mirror the saved record into the shared cache so MCP/model surfaces
+          // reflect the edit without their own refetch.
+          hermesConfigCacheWriter(pending.writeScope)(snapshot)
           const savedScope = pending.writeScope
           setRawConfig(null)
           setRawConfigStatus('loading')
           setRawConfigRetry(current => current + 1)
           const savedConfig = await getHermesConfigRecord(savedScope)
-          pending.baseline = savedConfig
-          pending.savedVersion = v
           hermesConfigCacheWriter(savedScope)(savedConfig)
-          if (pending.version === v) {
-            pending.config = savedConfig
-            pending.editedPaths.clear()
-            setConfig(savedConfig)
-          }
           recordSettingsSaved(patch, schema ?? {}, typeof savedScope === 'string' ? savedScope : savedScope?.profile)
 
           // The Memory summary's "active" provider is the saved one; reread it.
@@ -477,20 +478,17 @@ function ConfigSettingsInner({
     setRawConfigRetry(current => current + 1)
   }
 
-  const applyConfig = (next: HermesConfigRecord, paths: Iterable<string> = []) => {
+  const applyConfig = (next: HermesConfigRecord, edit: ConfigDraftEdit = {}) => {
     if (!draft.current) {
       return
     }
-    for (const path of paths) {
-      draft.current.editedPaths.add(path)
-    }
+    const version = recordDraftEdit(draft.current, edit)
     draft.current.config = next
-    draft.current.version += 1
     setConfig(next)
-    setSaveVersion(draft.current.version)
+    setSaveVersion(version)
   }
 
-  const updateConfig = (next: HermesConfigRecord, paths: Iterable<string> = []) => {
+  const updateConfig = (next: HermesConfigRecord, edit: ConfigDraftEdit = {}) => {
     // Guard the single most destructive config edit: clearing the entire
     // "Enabled Toolsets" list silently disables memory, terminal, web search,
     // delegation, and most tools, and a stray select-all + Backspace can do it.
@@ -499,14 +497,14 @@ function ConfigSettingsInner({
     if (config && clearsEnabledToolsets(config, next)) {
       void confirm({ destructive: true, title: c.toolsetsWipeConfirm }).then(ok => {
         if (ok) {
-          applyConfig(next, paths)
+          applyConfig(next, edit)
         }
       })
 
       return
     }
 
-    applyConfig(next, paths)
+    applyConfig(next, edit)
   }
 
   const sectionFields = useMemo(() => {
@@ -588,7 +586,7 @@ function ConfigSettingsInner({
     reader.onload = () => {
       try {
         const imported = JSON.parse(String(reader.result)) as HermesConfigRecord
-        updateConfig(imported, explicitConfigPaths(imported))
+        updateConfig(imported, { paths: explicitConfigPaths(imported) })
         setRawConfig(previous => (previous ? mergeConfigPatch(previous, imported) : previous))
         notify({ kind: 'success', title: c.imported, message: t.common.saving })
       } catch (err) {
@@ -631,7 +629,7 @@ function ConfigSettingsInner({
                 >
                   <FallbackModelsField
                     onChange={value =>
-                      updateConfig(setConfigField(config, 'fallback_providers', value), ['fallback_providers'])
+                      updateConfig(setConfigField(config, 'fallback_providers', value), { paths: ['fallback_providers'] })
                     }
                     value={configFieldValue(config, 'fallback_providers')}
                     variant="card"
@@ -694,7 +692,7 @@ function ConfigSettingsInner({
       <PortalSafetySettings
         config={config}
         fields={sectionFields.get('safety')}
-        onChange={(next, path) => updateConfig(next, [path])}
+        onChange={(next, path) => updateConfig(next, { paths: [path] })}
         subpage={subpage}
         usageStats={showSharedMetrics}
       />

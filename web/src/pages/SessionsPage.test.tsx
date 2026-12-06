@@ -132,7 +132,7 @@ describe("SessionsPage per-row profile routing (#99387)", () => {
     // expand → transcript read
     await act(async () => click(button("Delete session")!.closest("div.cursor-pointer")));
     await waitFor(() => apiMocks.getSessionMessages.mock.calls.length > 0);
-    expect(apiMocks.getSessionMessages).toHaveBeenCalledWith("sid-guanli", "guanli", { exact: true });
+    expect(apiMocks.getSessionMessages).toHaveBeenCalledWith("sid-guanli", "guanli");
 
     await act(async () => click(button("Export session")));
     expect(apiMocks.exportSessionUrl).toHaveBeenCalledWith("sid-guanli", "guanli");

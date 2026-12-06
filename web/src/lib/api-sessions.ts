@@ -3,9 +3,6 @@ import { createDashboardSessionMutations } from "./session-mutations";
 export interface SessionStoreStats {
   total: number;
   active_store: number;
-  /** Raw rows, including hidden child sessions; diagnostic only. */
-  stored_total?: number;
-  stored_active?: number;
   archived: number;
   messages: number;
   by_source: Record<string, number>;
@@ -20,9 +17,6 @@ export interface SessionImportResponse {
   skipped_ids: string[];
   errors: Array<Record<string, unknown>>;
 }
-
-export type SessionKind =
-  "root" | "branch" | "subagent" | "compression" | "other";
 
 export interface SessionInfo {
   id: string;
@@ -39,18 +33,9 @@ export interface SessionInfo {
   output_tokens: number;
   preview: string | null;
   parent_session_id?: string | null;
-  kind?: SessionKind;
-  has_children?: boolean;
-  child_count?: number;
-  archived?: boolean;
-  pinned?: boolean;
-  /** Owning profile stamped by list/detail endpoints. */
+  /** Owning profile stamped by the list/detail endpoints (the store the row
+   * was read from). Absent on search-endpoint rows, which carry no stamp. */
   profile?: string;
-}
-
-export interface SessionChildrenResponse {
-  parent_session_id: string;
-  children: SessionInfo[];
 }
 
 export interface SessionLatestDescendantResponse {
@@ -105,7 +90,6 @@ export interface SessionSearchResponse {
 export interface SessionQueryOptions {
   profile?: string;
   order?: "created" | "recent";
-  tree?: boolean;
   source?: string | null;
   sources?: string[];
   excludeSources?: string[];
@@ -157,9 +141,6 @@ export function createSessionApi(
         options.excludeSources.join(","),
       );
     }
-    if (options.tree) {
-      next = appendQueryParam(next, "tree", "true");
-    }
     return appendProfileParam(next, options.profile);
   }
 
@@ -181,18 +162,10 @@ export function createSessionApi(
     getSessionMessages: (
       id: string,
       profile = getManagementProfile(),
-      options?: { exact?: boolean },
     ) =>
       fetchJSON<SessionMessagesResponse>(
         appendProfileParam(
-          `/api/sessions/${encodeURIComponent(id)}/messages?limit=500&order=latest${options?.exact ? "&exact=true" : ""}`,
-          profile,
-        ),
-      ),
-    getSessionChildren: (id: string, profile = getManagementProfile()) =>
-      fetchJSON<SessionChildrenResponse>(
-        appendProfileParam(
-          `/api/sessions/${encodeURIComponent(id)}/children`,
+          `/api/sessions/${encodeURIComponent(id)}/messages?limit=500&order=latest`,
           profile,
         ),
       ),

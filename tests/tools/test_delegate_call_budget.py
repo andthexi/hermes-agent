@@ -5,6 +5,7 @@ import json
 import pytest
 
 from hermes_constants import get_hermes_home
+from persistence.conversation.sessions import SessionQuery, SessionWindow
 from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
 from tests.fakes.fake_llm_provider import MODEL_ID, FakeLLMServer, Text, ToolCall, write_hermes_home
@@ -81,7 +82,10 @@ def test_invalid_child_budget_refuses_before_model_calls(delegation_run, budget)
     result = _call(parent, tasks=[{"goal": "Inspect the module", "max_iterations": budget}])
     assert "max_iterations" in (result.get("error") or ""), result
     assert server.requests == []
-    assert store.sessions.list_children(parent.session_id) == ()
+    assert tuple(entry for entry in store.sessions.list_sessions(
+        SessionQuery(include_children=True, include_subagents=True, include_hidden=True, include_archived=True,
+                     project_compression_tips=False), SessionWindow(limit=None),
+    ) if entry.session.parent_session_id == parent.session_id) == ()
 
 
 def test_invalid_budget_does_not_stop_a_valid_sibling(delegation_run):

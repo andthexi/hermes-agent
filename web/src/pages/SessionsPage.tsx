@@ -29,7 +29,7 @@ import {
   Check,
   Archive,
 } from "lucide-react";
-import { api, getManagementProfile } from "@/lib/api";
+import { api } from "@/lib/api";
 import { formatSessionPruneResult } from "@/lib/session-prune";
 import { shouldRefreshSessions } from "@/lib/session-refresh";
 import {
@@ -83,11 +83,6 @@ import { useI18n } from "@/i18n";
 import { usePageHeader } from "@/contexts/usePageHeader";
 import { PluginSlot } from "@/plugins";
 import { isDashboardEmbeddedChatEnabled } from "@/lib/dashboard-flags";
-import {
-  SessionTree,
-  SessionTreeToggle,
-  type SessionTreeNodeProps,
-} from "@/components/SessionTree";
 import { apiErrorFromResponse, errorMessage } from "@/lib/api-error";
 
 
@@ -404,9 +399,6 @@ function SessionRow({
   onRename,
   onExport,
   resumeInChatEnabled,
-  hasChildren,
-  childrenExpanded,
-  onToggleChildren,
 }: SessionRowProps) {
   const [messages, setMessages] = useState<SessionMessage[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -420,7 +412,7 @@ function SessionRow({
     if (!isExpanded || messages !== null) return;
     let cancelled = false;
     api
-      .getSessionMessages(session.id, session.profile || getManagementProfile(), { exact: true })
+      .getSessionMessages(session.id, session.profile)
       .then((resp) => {
         if (!cancelled) setMessages(resp.messages);
       })
@@ -556,14 +548,6 @@ function SessionRow({
         className="flex cursor-pointer items-start gap-3 p-3 transition-colors hover:bg-secondary/30"
         onClick={onToggle}
       >
-        <span className="flex shrink-0 items-center pt-0.5">
-          <SessionTreeToggle
-            hasChildren={hasChildren}
-            expanded={childrenExpanded}
-            onClick={onToggleChildren}
-            label={`${childrenExpanded ? "Collapse" : "Expand"} child sessions`}
-          />
-        </span>
         <span className="flex shrink-0 items-center pt-0.5">
           <Checkbox
             checked={isSelected}
@@ -990,10 +974,7 @@ export default function SessionsPage() {
     if (!silent) sessionsRequestRef.current = requestId;
     if (!silent) setLoading(true);
     api
-      .getSessions(PAGE_SIZE, p * PAGE_SIZE, {
-        ...sessionQueryOptions,
-        tree: true,
-      })
+      .getSessions(PAGE_SIZE, p * PAGE_SIZE, sessionQueryOptions)
       .then((resp) => {
         if (requestId !== sessionsRequestRef.current) return;
         setSessions(resp.sessions);
@@ -1082,10 +1063,7 @@ export default function SessionsPage() {
         })
         .catch(() => {});
       api
-        .getSessions(50, 0, {
-          ...sessionQueryOptions,
-          tree: true,
-        })
+        .getSessions(50, 0, sessionQueryOptions)
         .then((r) => {
           if (cancelled) return;
           setOverviewSessions(r.sessions);
@@ -1237,12 +1215,9 @@ export default function SessionsPage() {
     onDelete: useCallback(
       async (id: string) => {
         try {
-          const wasVisibleRoot = sessions.some((s) => s.id === id);
           await api.deleteSession(id, rowProfile(id));
-          if (wasVisibleRoot) {
-            setSessions((prev) => prev.filter((s) => s.id !== id));
-            setTotal((prev) => Math.max(0, prev - 1));
-          }
+          setSessions((prev) => prev.filter((s) => s.id !== id));
+          setTotal((prev) => prev - 1);
           if (expandedId === id) setExpandedId(null);
           // Drop the deleted ID from any active bulk-select set — it
           // can't bulk-delete a row that's already gone.
@@ -1266,7 +1241,6 @@ export default function SessionsPage() {
       [
         expandedId,
         refreshEmptyCount,
-        sessions,
         rowProfile,
         showToast,
         loadStats,
@@ -2056,52 +2030,28 @@ export default function SessionsPage() {
           </div>
         ) : (
           <>
-            <SessionTree
-              roots={filtered}
-              profile={getManagementProfile()}
-              renderNode={({
-                session: s,
-                hasChildren,
-                expanded,
-                onToggleChildren,
-              }: SessionTreeNodeProps) => {
-                const rootIndex = filtered.findIndex((row) => row.id === s.id);
-                return (
-                  <SessionRow
-                    key={s.id}
-                    session={s}
-                    snippet={snippetMap.get(s.id)}
-                    searchQuery={search || undefined}
-                    isExpanded={expandedId === s.id}
-                    isSelected={selectedIds.has(s.id)}
-                    onToggle={() =>
-                      setExpandedId((prev) => (prev === s.id ? null : s.id))
-                    }
-                    onSelectClick={(event) => {
-                      if (rootIndex >= 0) {
-                        handleSelectClick(event, rootIndex, filtered);
-                        return;
-                      }
-                      event.stopPropagation();
-                      setSelectedIds((prev) => {
-                        const next = new Set(prev);
-                        if (next.has(s.id)) next.delete(s.id);
-                        else next.add(s.id);
-                        return next;
-                      });
-                      lastClickedIndexRef.current = null;
-                    }}
-                    onDelete={() => sessionDelete.requestDelete(s.id)}
-                    onRename={handleRename}
-                    onExport={handleExport}
-                    resumeInChatEnabled={resumeInChatEnabled}
-                    hasChildren={hasChildren}
-                    childrenExpanded={expanded}
-                    onToggleChildren={onToggleChildren}
-                  />
-                );
-              }}
-            />
+            <div className="flex min-w-0 flex-col gap-1.5">
+              {filtered.map((s, index) => (
+                <SessionRow
+                  key={s.id}
+                  session={s}
+                  snippet={snippetMap.get(s.id)}
+                  searchQuery={search || undefined}
+                  isExpanded={expandedId === s.id}
+                  isSelected={selectedIds.has(s.id)}
+                  onToggle={() =>
+                    setExpandedId((prev) => (prev === s.id ? null : s.id))
+                  }
+                  onSelectClick={(event) =>
+                    handleSelectClick(event, index, filtered)
+                  }
+                  onDelete={() => sessionDelete.requestDelete(s.id)}
+                  onRename={handleRename}
+                  onExport={handleExport}
+                  resumeInChatEnabled={resumeInChatEnabled}
+                />
+              ))}
+            </div>
 
             {showPagination && (
               <SessionsPagination
@@ -2197,9 +2147,6 @@ interface SessionRowProps {
   searchQuery?: string;
   session: SessionInfo;
   snippet?: string;
-  hasChildren: boolean;
-  childrenExpanded: boolean;
-  onToggleChildren: () => void;
 }
 
 interface SessionsPaginationProps {

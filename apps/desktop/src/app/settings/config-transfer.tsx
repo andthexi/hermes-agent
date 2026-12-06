@@ -1,28 +1,34 @@
+import { useStore } from '@nanostores/react'
 import type { RefObject } from 'react'
 
 import { Button } from '@/components/ui/button'
-import { getHermesConfigRecord, type ProfileScope, saveHermesConfig } from '@/hermes'
+import { getHermesConfigRecord, type ProfileScope, retainConfigReadOrigin, saveHermesConfig } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { confirm } from '@/store/confirm'
+import { confirmInScope } from '@/store/confirm'
 import { notifyError } from '@/store/notifications'
+import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { explicitConfigPaths } from './helpers'
 import { ListRow } from './primitives'
+import { useScopeConfirmDetails, useSettingsRequestScope } from './profile-scope'
 import { SettingsCard, SettingsGroup } from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
 
 /** Export, import and reset of the profile's config: one set of actions, drawn as classic's rail
- *  icons or as the redesign's labelled rows on Advanced. */
+ *  icons or as the redesign's labelled rows on Advanced. Each reads and writes the page owner. */
 export function useConfigTransfer(
   importInputRef: RefObject<HTMLInputElement | null>, onConfigSaved?: () => void, profile?: ProfileScope
 ) {
   const { t } = useI18n()
+  const selectedScope = useSettingsRequestScope(useStore($settingsRequestProfile))
+  const scope = profile ?? selectedScope
+  const scopeDetails = useScopeConfirmDetails()
 
   const exportConfig = async () => {
     try {
-      const cfg = await getHermesConfigRecord(profile, { rawSource: true })
+      const cfg = await getHermesConfigRecord(scope, { rawSource: true })
       const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: 'application/json' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -44,9 +50,10 @@ export function useConfigTransfer(
   const resetConfig = async () => {
     triggerHaptic('warning')
 
-    const ok = await confirm({
+    const ok = await confirmInScope({
       confirmLabel: t.settings.resetToDefaults,
       destructive: true,
+      details: scopeDetails,
       title: t.settings.resetConfirm
     })
 
@@ -55,9 +62,14 @@ export function useConfigTransfer(
     }
 
     try {
-      const raw = await getHermesConfigRecord(profile, { rawSource: true })
-      const unsetPaths = explicitConfigPaths(raw).filter(path => path !== '_config_version')
-      await saveHermesConfig({}, profile, { unsetPaths })
+      const raw = await getHermesConfigRecord(scope, { rawSource: true })
+      // Remove raw top-level overrides, not effective defaults or user-named personality leaves.
+      const unsetPaths = explicitConfigPaths(Object.fromEntries(Object.keys(raw).map(key => [key, null])))
+        .filter(path => path !== '_config_version')
+      const result = await saveHermesConfig(retainConfigReadOrigin({}, raw), scope, { unsetPaths })
+      if (!result.ok) {
+        throw new Error(t.settings.resetFailed)
+      }
       triggerHaptic('success')
       onConfigSaved?.()
     } catch (err) {

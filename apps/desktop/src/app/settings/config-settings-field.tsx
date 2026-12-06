@@ -4,12 +4,14 @@ import type { ProfileScope } from '@/hermes'
 import type { ConfigFieldSchema } from '@/types/config-field-schema'
 import type { HermesConfigRecord } from '@/types/hermes'
 
+import type { ConfigDraftEdit } from './config-draft'
 import { DelegationRouteRow } from './delegation-route-row'
 import { SubagentModelGate } from './delegation/subagent-model-gate'
 import { configFieldValue, enumOptionsFor, getNested, isExternalMemoryProvider, setConfigField, setNested } from './helpers'
 import { HostGatedConfigField } from './host-gated-config-field'
 import { MemoryConnect } from './memory/connect'
 import { ProviderConfigPanel } from './memory/provider-config-panel'
+import { PersonalityField } from './personality-field'
 
 const VOICE_MODE_LABELS = { chained: 'Chained', 'gpt-live': 'GPT-Live' }
 
@@ -33,7 +35,7 @@ interface ConfigSettingsFieldProps {
   loadingLabel: string
   failedLoadLabel: string
   setRawConfig: Dispatch<SetStateAction<HermesConfigRecord | null>>
-  updateConfig: (next: HermesConfigRecord, paths?: Iterable<string>) => void
+  updateConfig: (next: HermesConfigRecord, edit?: ConfigDraftEdit) => void
 }
 
 function descriptionOverride(
@@ -124,8 +126,26 @@ export function ConfigSettingsField({
     return (
       <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`}>
         <SubagentModelGate scope={selectedScope}>
-          <DelegationRouteRow config={config} onConfigChange={updateConfig} scope={selectedScope} />
+          <DelegationRouteRow config={config} onConfigChange={(next, paths) => updateConfig(next, { paths })} scope={selectedScope} />
         </SubagentModelGate>
+      </div>
+    )
+  }
+
+  if (key === 'display.personality') {
+    return (
+      <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`}>
+        <PersonalityField
+          config={config}
+          descriptionOverride={descriptionOverride(key, compactAgent, voiceModeDescription, agentRows)}
+          enumOptions={optionsFor(key, config, elevenLabsVoiceOptions)}
+          labelOverride={compactAgent ? agentRows[key]?.[0] : undefined}
+          onConfigChange={updateConfig}
+          profile={writeScope ?? requestScope}
+          schema={field}
+          schemaKey={key}
+          value={configFieldValue(config, key)}
+        />
       </div>
     )
   }
@@ -139,7 +159,9 @@ export function ConfigSettingsField({
       setRawConfig(previous => previous ? setNested(previous, key, value) : previous)
     }
 
-    updateConfig(setConfigField(config, key, value), [key])
+    updateConfig(setConfigField(config, key, value), {
+      paths: [key, ...(key === 'display.show_reasoning' ? ['display.platforms.cli.show_reasoning'] : [])]
+    })
   }
 
   return (

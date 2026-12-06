@@ -7,7 +7,6 @@ server.py the same way (tests monkeypatching ``server.X`` still intercept)."""
 import contextlib
 
 from .method_ctx import HandlerRegistry, bind_module
-from .session_resume import follow_resume_tip as _follow_resume_tip
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -311,7 +310,7 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
     now = time.time()
     with _sessions_lock:
         _sessions[sid] = {
-            "agent": None, "agent_error": None, "agent_ready": threading.Event(), "attached_images": [],
+            "agent": None, "agent_error": None, "agent_error_surface": None, "agent_ready": threading.Event(), "attached_images": [],
             "close_on_disconnect": _flag(params, "close_on_disconnect"),
             "active_session_lease": None,  # claimed lazily on the first turn (_ensure_active_session_slot)
             "cols": int(params.get("cols", 80)), "created_at": now, "edit_snapshots": {},
@@ -520,9 +519,6 @@ class _Resume:
         self.profile = (params.get("profile") or "").strip() or None
         self.profile_home = _profile_home(self.profile)
         self.lazy, self.defer_history = _flag(params, "lazy"), _flag(params, "defer_history")
-        # Exact resumes stay on the requested compression segment rather than
-        # following the lineage tip (used by Dashboard tree inspection).
-        self.exact = _flag(params, "exact")
         # Desktop hydrates over REST; suppress the duplicate WS copy only when asked.
         self.omit_messages, self.eager_build = _flag(params, "omit_messages"), _flag(params, "eager_build")
         # inline_images=False renders image parts as "[image]" (#116511); default keeps data URIs.
@@ -721,6 +717,24 @@ def _resume_locate(ctx: _Resume) -> dict | None:
             and not _any_live_session_claims_key(ctx.target):
         _resume_materialize_minted(ctx)
     return None if ctx.found else _err(ctx.rid, 4007, "session not found")
+
+
+def _resume_follow_tip(ctx: _Resume) -> None:
+    """Rebind a rotated-out parent id to its compression tip (resuming the original reloads the parent
+    transcript and loses the post-compression reply). Skipped for lazy watch windows (exact child); Bot Chat
+    follows proven compression edges only."""
+    if not ctx.found or ctx.lazy:
+        return
+    tip = ctx.target
+    with contextlib.suppress(Exception):
+        from bots.roster_probe import BOT_CHAT_TITLE
+        if (ctx.found.get("title") or "").strip() == BOT_CHAT_TITLE:
+            tip = ctx.persistence.lineage.tip(ctx.target) or ctx.target
+        else:
+            tip = ctx.persistence.lineage.resolve_resume_target(ctx.target)
+    if tip and tip != ctx.target:
+        ctx.target = tip
+        ctx.found = _row_of(ctx.persistence.sessions.get(tip)) or ctx.found
 
 
 def _resume_guard(ctx: _Resume) -> dict | None:
@@ -941,7 +955,7 @@ def _(rid, params: dict) -> dict:
             return _db_unavailable_error(rid, code=5000)
         if (resp := _resume_locate(ctx)) is not None:
             return resp
-        _follow_resume_tip(ctx, _row_of)
+        _resume_follow_tip(ctx)
         if (resp := _resume_guard(ctx)) is not None:
             return resp
         ctx.profile_resume_cwd = (_resumable_stored_cwd(_str_param(ctx.found, "cwd"), ctx.profile_home)

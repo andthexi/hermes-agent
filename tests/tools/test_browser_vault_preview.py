@@ -131,13 +131,13 @@ def test_omitted_target_picks_the_preview_only_without_a_managed_page(home, monk
     """Desktop sessions with drive_preview (eager or behind tool_call) and no managed browser page fill
     the in-app browser; a session that opened a page with browser_exec, OR whose live page is owned by a
     plugin backend (e.g. Camofox), keeps filling that page."""
-    from agent.tool_executor import execution as tool_executor
+    from agent.tool_executor import names as tool_names
     from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
     from browser import session as browser_session
 
     managed = []
     monkeypatch.setattr(browser_vault_tool, "_fenced_page_op", lambda tid, _op: managed.append(tid) or "{}")
-    monkeypatch.setattr(tool_executor, "_tool_search_scoped_names", lambda _agent: frozenset({"drive_preview"}))
+    monkeypatch.setattr(tool_names, "_tool_search_scoped_names", lambda _agent: frozenset({"drive_preview"}))
     monkeypatch.setattr(browser_session, "session_for_task",
                         lambda tid: {"cdp_url": "ws://x"} if surface == "managed_page" else {})
     # A plugin backend holding the task's live page must win over an omitted target, exactly like a
