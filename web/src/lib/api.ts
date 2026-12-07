@@ -5,6 +5,11 @@ import {
 } from "@hermes/shared";
 import { createConfigApi } from "./api-config";
 import { createSessionApi } from "./api-sessions";
+import { createConditionalJsonGet, HTTP_NOT_MODIFIED, type FetchJSONBaseOptions, type FetchJSONOptions } from "./api-conditional";
+export { HTTP_NOT_MODIFIED } from "./api-conditional";
+import { appendProfileParam, appendQueryParam } from "./api-session-query";
+export type { SessionQueryOptions } from "./api-session-query";
+export type { PaginatedSessions, SessionImportResponse, SessionInfo, SessionLatestDescendantResponse, SessionMessage, SessionMessagesResponse, SessionSearchResponse, SessionSearchResult, SessionStoreStats } from "./api-sessions";
 
 import type { AuxiliaryModelsResponse, ModelAssignmentResponse } from "./api-aux";
 import type { StatusResponse } from "./api-status";
@@ -160,11 +165,13 @@ function withManagementProfile(url: string): string {
   return `${url}${sep}profile=${encodeURIComponent(scope)}`;
 }
 
-export async function fetchJSON<T>(
+export function fetchJSON<T = unknown>(url: string, init?: RequestInit, options?: FetchJSONBaseOptions & { ifNoneMatch?: undefined }): Promise<T>;
+export function fetchJSON<T = unknown>(url: string, init: RequestInit | undefined, options: FetchJSONOptions): Promise<T | typeof HTTP_NOT_MODIFIED>;
+export async function fetchJSON<T = unknown>(
   url: string,
   init?: RequestInit,
   options?: FetchJSONOptions,
-): Promise<T> {
+): Promise<T | typeof HTTP_NOT_MODIFIED> {
   url = withManagementProfile(url);
   const target = resolveSameOrigin(BASE, url);
   // Inject the session token into all /api/ requests.
@@ -172,6 +179,9 @@ export async function fetchJSON<T>(
   const token = window.__HERMES_SESSION_TOKEN__;
   if (token) {
     setSessionHeader(headers, token);
+  }
+  if (options?.ifNoneMatch) {
+    headers.set("If-None-Match", options.ifNoneMatch);
   }
   let res: Response;
   try {
@@ -196,6 +206,12 @@ export async function fetchJSON<T>(
     // The toast shows only the sentence; keep status/path/body in the console for bug reports.
     console.warn("[api]", err.details);
     throw err;
+  }
+  if (res.status === 304) {
+    // Only a conditional GET (the ifNoneMatch option above) can reach here: the
+    // server confirmed the caller's saved ETag still describes the resource.
+    // 304 carries no body; hand back the sentinel and never treat it as an error.
+    return HTTP_NOT_MODIFIED;
   }
   if (res.status === 401) {
     // Phase 6: the gated middleware emits a structured envelope so the
@@ -249,6 +265,7 @@ export async function fetchJSON<T>(
     if (window.__HERMES_SESSION_TOKEN__) {
       clearDashboardTokenReloadAttempt();
     }
+    options?.onEtag?.(res.headers.get("etag"));
   }
   if (!res.ok) {
     const text = await res.text().catch(() => res.statusText);
@@ -258,6 +275,9 @@ export async function fetchJSON<T>(
   }
   return res.json();
 }
+
+const conditionalGet = createConditionalJsonGet(fetchJSON);
+export const __resetConditionalCacheForTests = conditionalGet.reset;
 
 /** Encode a plugin registry key for URL paths (preserves `/` segment separators). */
 function pluginPath(name: string): string {
@@ -371,17 +391,6 @@ function profileQuery(profile?: string): string {
   return profile ? `?profile=${encodeURIComponent(profile)}` : "";
 }
 
-function appendProfileParam(url: string, profile?: string): string {
-  if (!profile || url.includes("profile=")) return url;
-  return `${url}${url.includes("?") ? "&" : "?"}profile=${encodeURIComponent(profile)}`;
-}
-
-function appendQueryParam(url: string, key: string, value?: string): string {
-  if (!value) return url;
-  return `${url}${url.includes("?") ? "&" : "?"}${key}=${encodeURIComponent(value)}`;
-}
-
-
 export const api = {
   buildWsUrl,
   getStatus: () => fetchJSON<StatusResponse>("/api/status"),
@@ -412,7 +421,7 @@ export const api = {
       window.location.assign(`${BASE}/login`);
       return r;
     }),
-  ...createSessionApi(fetchJSON, appendProfileParam, appendQueryParam, getManagementProfile),
+  ...createSessionApi(fetchJSON, appendProfileParam, getManagementProfile, conditionalGet),
   /**
    * Directories a FRESH dashboard chat may start in: the profile's explicit
    * projects plus discovered git repos (session-derived + scanned). ``scan``
@@ -1670,15 +1679,6 @@ export interface CheckpointSession {
 export interface CheckpointsResponse {
   sessions: CheckpointSession[];
   total_bytes: number;
-}
-
-/** Per-call overrides for {@link fetchJSON}. */
-interface FetchJSONOptions {
-  /** When true, a 401 response is surfaced as a normal thrown error rather
-   *  than triggering the loopback stale-token page reload. Use for probes
-   *  whose 401 is an expected signal (e.g. /api/auth/me in non-gated mode)
-   *  rather than evidence of a rotated session token. */
-  allowUnauthorized?: boolean;
 }
 
 export interface ActionStatusResponse {

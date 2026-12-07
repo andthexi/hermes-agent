@@ -4,6 +4,7 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 import { deApproval } from './de_approval'
 import { deBoot } from './de_boot'
 import { deClarify } from './de_clarify'
+import { deCloudSignIn } from './de_cloud_sign_in'
 import { deConnectorAccounts } from './de_connector_accounts'
 import { deConnectorCard } from './de_connector_card'
 import { deCronControl } from './de_cron_control'
@@ -28,12 +29,42 @@ import { deProjects } from './de_projects'
 import { deSharedMetrics } from './de_shared_metrics'
 import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
+import { deUpdateWait } from './de_update_wait'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introDe } from './intro-de'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const deOverrides = {
+  catalog: {
+    searchCategories: 'Kategorien suchen',
+    noCategoryMatches: (query: string) => `Keine Kategorien entsprechen „${query}“.`,
+    clearSearch: 'Suche löschen',
+    showAllCategories: (count: number) => `Alle ${count} anzeigen`
+  },
+  githubPrLink: {
+    stateMerged: 'Gemergt',
+    stateOpen: 'Offen',
+    stateDraft: 'Entwurf',
+    stateClosed: 'Geschlossen',
+    branch: 'Branch',
+    privateRepo: 'Privates Repository'
+  },
+  linearIssueLink: {
+    stateTriage: 'Triage',
+    stateBacklog: 'Backlog',
+    stateUnstarted: 'Zu erledigen',
+    stateStarted: 'In Bearbeitung',
+    stateCompleted: 'Erledigt',
+    stateCanceled: 'Abgebrochen',
+    priorityUrgent: 'Dringend',
+    priorityHigh: 'Hoch',
+    priorityMedium: 'Mittel',
+    priorityLow: 'Niedrig',
+    priority: 'Priorität',
+    assignee: 'Zuständig',
+    labels: 'Labels'
+  },
   simplifiedAgents: simplifiedAgentsCopy['de'],
   gatewayGroupOpen: {
     opening: 'Gruppenchat wird geöffnet…',
@@ -1699,7 +1730,7 @@ export const deOverrides = {
       kindSsh: 'SSH',
       kindLocalDesc: 'Die Hermes-Laufzeitumgebung, die von dieser App verwaltet wird.',
       kindRemoteDesc: 'Ein Hermes Gateway, das über HTTP(S) erreichbar ist – LAN, Tailscale oder das Internet.',
-      kindCloudDesc: 'Eine gehostete Instanz, die über Ihr Hermes-Cloud-Konto gefunden wurde.',
+      kindCloudDesc: 'Eine Hermes-Cloud-Maschine, die nach der Anmeldung automatisch gespeichert wird.',
       kindSshDesc: 'Eine Hermes-Installation, die über SSH erreicht wird.',
       labelTitle: 'Name',
       labelDesc:
@@ -1720,7 +1751,7 @@ export const deOverrides = {
       sameBackendHint: (label: string) => `Gleiches Backend wie „${label}“`,
       localAddHint: 'Lokal ist nicht verfügbar: Die verwaltete lokale Verbindung existiert bereits (es gibt nur eine).',
       cloudAddHint:
-        'Tipp: Die Anmeldung unter Hermes Cloud oben erkennt Ihre Agents automatisch – verwenden Sie dieses Formular nur, um eine bekannte Instanz-URL manuell zu registrieren.',
+        'Tipp: Die Anmeldung unter Hermes Cloud oben fügt Ihre Maschinen automatisch hinzu – verwenden Sie dieses Formular nur, um eine bekannte Maschinen-URL manuell zu registrieren.',
       save: 'Verbindung speichern',
       saving: 'Wird gespeichert…',
       cancel: 'Abbrechen',
@@ -1765,41 +1796,9 @@ export const deOverrides = {
       cloudTitle: 'Hermes Cloud',
       cloudDesc:
         'Melden Sie sich einmal bei Hermes Cloud an und wählen Sie aus den Agents in Ihrem Konto – ohne eine URL einzufügen.',
-      cloudSignInTitle: 'Hermes Cloud',
-      cloudSignIn: 'Bei Hermes Cloud anmelden',
-      cloudSignedIn: 'Bei Hermes Cloud angemeldet',
-      cloudNeedsSignIn: 'Melden Sie sich bei Hermes Cloud an, um die Agents in Ihrem Konto zu finden.',
-      cloudSignedInDesc:
-        'Sie sind angemeldet. Wählen Sie unten einen Agent; die Session wird automatisch aktualisiert.',
-      cloudAgentsTitle: 'Ihre Agents',
-      cloudOrgPickerTitle: 'Organisation auswählen',
-      cloudOrgSelect: 'Auswählen',
-      cloudOrgChange: 'Organisation ändern',
-      cloudOrgRole: role => `Rolle: ${role}`,
-      cloudLoadingAgents: 'Ihre Agents werden geladen…',
-      cloudNoAgents: {
-        before: 'Keine Agents in diesem Konto gefunden. Legen Sie einen im ',
-        linkText: 'Nous-Portal',
-        after: ' an und aktualisieren Sie dann.'
-      },
-      cloudRefresh: 'Aktualisieren',
-      cloudConnect: 'Verbinden',
-      cloudSavedTitle: 'Gespeicherte Cloud-Gateways',
-      cloudSavedDesc:
-        'Verwenden Sie ein gespeichertes Gateway, ohne Ihren Standard zu ändern. Melden Sie sich unten an, um Instanzen hinzuzufügen. Namen und Anmeldung verwalten Sie in der Liste der gespeicherten Verbindungen.',
-      cloudUseSaved: 'Gateway verwenden',
-      cloudActive: 'In diesem Fenster aktiv',
-      cloudConnecting: 'Verbindung wird hergestellt…',
-      cloudDiscoverFailed: 'Ihre Hermes-Cloud-Agents konnten nicht geladen werden',
+      ...deCloudSignIn,
       cloudConnectFailed: 'Keine Verbindung zu diesem Agent möglich',
       cloudSignInFailed: 'Anmeldung bei Hermes Cloud fehlgeschlagen',
-      cloudSignedOutTitle: 'Von Hermes Cloud abgemeldet',
-      cloudSignedOutMessage: 'Die Hermes-Cloud-Session wurde geleert.',
-      cloudConnectedTitle: 'Verbunden',
-      cloudConnectedPill: 'Verbunden',
-      cloudConnectedTo: name => `Mit ${name} verbunden.`,
-      cloudAgentProvisioning: 'Provisionierung…',
-      cloudStatusLabel: status => `Status: ${status}`,
       remoteUrlTitle: 'Remote-URL',
       remoteUrlDesc: 'Basis-URL für das Remote-Dashboard-Backend. Pfad-Präfixe werden unterstützt, z. B. /hermes.',
       probing: 'Authentifizierungsmethode dieses Gateways wird geprüft…',
@@ -3845,6 +3844,7 @@ export const deOverrides = {
       copyId: 'ID kopieren',
       export: 'Exportieren',
       branchFrom: 'Branch',
+      branchTag: branch => `Branch ${branch}`,
       rename: 'Umbenennen…',
       archive: 'Archivieren',
       unarchive: 'Archivierung aufheben',
@@ -3853,6 +3853,8 @@ export const deOverrides = {
       hideTabBar: 'Tab-Leiste ausblenden',
       openInNewTab: 'In neuem Tab öffnen',
       openInSplit: 'Im Split öffnen',
+      alreadyOpen: 'Bereits geöffnet',
+      openInNewTabAlreadyOpen: 'In neuem Tab öffnen, nicht verfügbar, bereits geöffnet',
       copyIdFailed: 'Session-ID konnte nicht kopiert werden',
       sessionActions: 'Session-Aktionen',
       sessionRunning: 'Session läuft',
@@ -4463,6 +4465,7 @@ export const deOverrides = {
     changeLogOther: 'Weitere Verbesserungen',
     changeLogFallbackLabel: 'In diesem Update',
     changeLogFallbackItem: 'Verbesserungen und Fehlerbehebungen',
+    wait: deUpdateWait,
     applyStatus: {
       preparing: 'Aktualisiert Backend…',
       pulling: 'Backend wird aktualisiert…',

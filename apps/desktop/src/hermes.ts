@@ -58,6 +58,7 @@ export type {
   AuxiliaryModelsResponse,
   AuxiliaryTaskAssignment,
   BackendUpdateCheckResponse,
+  CancelUpdateResponse,
   ComputerUseCheck,
   ComputerUsePermissionSource,
   ComputerUseStatus,
@@ -134,7 +135,9 @@ export type {
   ToolsetConfig,
   ToolsetInfo,
   ToolsetModel,
-  ToolsetModelsResponse
+  ToolsetModelsResponse,
+  UpdateActiveWorkResponse,
+  UpdateActiveWorkUnit
 } from '@/types/hermes'
 export type {
   WebhookCreatePayload,

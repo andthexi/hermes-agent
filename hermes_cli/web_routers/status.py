@@ -714,6 +714,25 @@ async def get_status(profile: Optional[str] = None,
             status["real_browser_profile"] = blocker is None
             if blocker:
                 status["real_browser_profile_blocker"] = blocker
+            # Server-backed File Browser rename (POST /api/fs/rename): clients check this before
+            # enabling inline rename so older gateways and unsupported sandboxes keep the F2 guard.
+            terminal_cfg = await run_in_threadpool(lambda: dict(load_config().get("terminal") or {}))
+            backend_kind = str(terminal_cfg.get("backend") or "local").strip().lower()
+            if backend_kind == "local":
+                status["fs_rename"] = True
+            elif backend_kind == "ssh":
+                from hermes_cli.ssh_workspace_fs import probe_ssh_rename_support_nonblocking
+                from hermes_cli.web_routers.files import resolve_ssh_terminal_config
+
+                ssh_profile_key, ssh_terminal = await run_in_threadpool(
+                    resolve_ssh_terminal_config, requested_profile or None
+                )
+                ssh_rename = probe_ssh_rename_support_nonblocking(ssh_profile_key, ssh_terminal)
+                status["fs_rename"] = bool(ssh_rename)
+                if ssh_rename is None:
+                    status["fs_rename_pending"] = True
+            else:
+                status["fs_rename"] = False
 
         # Advisory only. Expose no paths or process identities on this public probe.
         from hermes_cli.shared_profile_warning import shared_profile_warning
@@ -941,17 +960,6 @@ async def get_portal_status(profile: Optional[str] = None):
     # load_config() + auth/subscription snapshots are disk reads on a polled endpoint —
     # keep them off the event loop.
     return await config_scoped_to_thread(profile, _get_portal_status_sync)
-
-
-@router.get("/api/cloud/agents")
-async def list_cloud_agents(org: Optional[str] = None, profile: Optional[str] = None):
-    """The signed-in Nous account's Hermes Cloud agents, for a client with no portal session of its
-    own (the Webapp's browser tab): ``hermes_cli.cloud_agents``."""
-    from hermes_cli.cloud_agents import CloudAgentsError, discover
-    try:
-        return await config_scoped_to_thread(profile, lambda: discover(org))
-    except CloudAgentsError as exc:
-        raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)}) from None
 
 
 def _feature_state(feat) -> str:

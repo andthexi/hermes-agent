@@ -1,4 +1,6 @@
 import { createDashboardSessionMutations } from "./session-mutations";
+import { appendSessionFilters, normalizeSessionQueryOptions, type SessionQueryOptions } from "./api-session-query";
+import type { ConditionalGet } from "./api-conditional";
 
 export interface SessionStoreStats {
   total: number;
@@ -87,62 +89,20 @@ export interface SessionSearchResponse {
   results: SessionSearchResult[];
 }
 
-export interface SessionQueryOptions {
-  profile?: string;
-  order?: "created" | "recent";
-  source?: string | null;
-  sources?: string[];
-  excludeSources?: string[];
-}
-
 type FetchJson = <T>(
   url: string,
   init?: RequestInit,
   options?: { allowUnauthorized?: boolean },
 ) => Promise<T>;
 type AppendProfileParam = (url: string, profile?: string) => string;
-type AppendQueryParam = (url: string, key: string, value?: string) => string;
 
 export function createSessionApi(
   fetchJSON: FetchJson,
   appendProfileParam: AppendProfileParam,
-  appendQueryParam: AppendQueryParam,
   getManagementProfile: () => string,
+  conditionalGet: ConditionalGet,
 ) {
   const mutateSessionHttp = createDashboardSessionMutations(fetchJSON);
-
-  function normalizeSessionQueryOptions(
-    profileOrOptions?: string | SessionQueryOptions,
-    order: "created" | "recent" = "created",
-  ): SessionQueryOptions {
-    if (typeof profileOrOptions === "string") {
-      return { profile: profileOrOptions, order };
-    }
-    return {
-      profile: getManagementProfile(),
-      order,
-      ...(profileOrOptions ?? {}),
-    };
-  }
-
-  function appendSessionFilters(
-    url: string,
-    options: SessionQueryOptions,
-  ): string {
-    let next = url;
-    next = appendQueryParam(next, "source", options.source ?? undefined);
-    if (options.sources && options.sources.length > 0) {
-      next = appendQueryParam(next, "sources", options.sources.join(","));
-    }
-    if (options.excludeSources && options.excludeSources.length > 0) {
-      next = appendQueryParam(
-        next,
-        "exclude_sources",
-        options.excludeSources.join(","),
-      );
-    }
-    return appendProfileParam(next, options.profile);
-  }
 
   return {
     getSessions: (
@@ -151,8 +111,8 @@ export function createSessionApi(
       profileOrOptions: string | SessionQueryOptions = getManagementProfile(),
       order: "created" | "recent" = "created",
     ) => {
-      const options = normalizeSessionQueryOptions(profileOrOptions, order);
-      return fetchJSON<PaginatedSessions>(
+      const options = normalizeSessionQueryOptions(profileOrOptions, order, getManagementProfile());
+      return conditionalGet.get<PaginatedSessions>(
         appendSessionFilters(
           `/api/sessions?limit=${limit}&offset=${offset}&order=${options.order ?? order}`,
           options,
@@ -260,7 +220,7 @@ export function createSessionApi(
       q: string,
       profileOrOptions: string | SessionQueryOptions = getManagementProfile(),
     ) => {
-      const options = normalizeSessionQueryOptions(profileOrOptions);
+      const options = normalizeSessionQueryOptions(profileOrOptions, "created", getManagementProfile());
       return fetchJSON<SessionSearchResponse>(
         appendSessionFilters(
           `/api/sessions/search?q=${encodeURIComponent(q)}`,
