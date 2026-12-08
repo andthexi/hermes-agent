@@ -10,7 +10,7 @@ import { prettyName, sectionFieldEntries, voiceFieldVisible } from './helpers'
 import { settingsSubpageForTarget } from './subpages'
 import type { DesktopConfigSection, SettingsView } from './types'
 
-export type CredentialSettingsView = 'settings' | 'tools'
+export type CredentialSettingsView = 'custom' | 'settings' | 'tools'
 
 export interface SettingsSearchTarget {
   subpage?: string
@@ -39,6 +39,7 @@ interface ConfigSearchCopy {
 }
 
 interface CredentialSearchCopy {
+  custom: string
   settings: string
   tools: string
 }
@@ -54,6 +55,10 @@ export function credentialSettingsView(info: EnvVarInfo): CredentialSettingsView
 
   if (info.category === 'setting' || info.category === 'messaging') {
     return 'settings'
+  }
+
+  if (info.category === 'custom') {
+    return 'custom'
   }
 
   return null
@@ -123,7 +128,7 @@ export function buildCredentialSearchEntries(
 
       return [
         {
-          context: view === 'tools' ? copy.tools : copy.settings,
+          context: copy[view],
           description: info.description || undefined,
           icon: icons[view],
           id: `credential:${key}`,

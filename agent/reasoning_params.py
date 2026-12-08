@@ -9,6 +9,7 @@ import time
 
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
 from agent.message_sanitization import matches_reasoning_echo_family
+from agent.reasoning_effort import clamp_config_to_levels
 from utils import base_url_host_matches
 
 # Static OpenRouter fallback when the live /v1/models capability cache is cold.
@@ -117,30 +118,27 @@ def _reasoning_config_for_wire(agent):
     changes: the request goes out without a reasoning config and the route
     applies its own default.
     """
+    cfg = agent.reasoning_config
     if getattr(agent, "_strict_reasoning_effort", False) is True:
         if getattr(agent, "_strict_reasoning_effort_rejected", False) is True:
             raise ValueError("Strict explicit reasoning effort was already rejected; refusing a default-effort request.")
-        cfg = agent.reasoning_config
         if not isinstance(cfg, dict) or (cfg.get("enabled") is not False and cfg.get("effort") is None):
             raise ValueError("Strict reasoning request has no explicit effort to preserve.")
         agent._wire_reasoning_config = cfg
         return cfg
-    if getattr(agent, "_reasoning_effort_rejected", False):
-        # The route rejected the configured reasoning LEVEL itself (#100536: ``reasoning.effort:
-        # max`` on an enabled config). Omit the reasoning fields until the route changes —
-        # the route default — as the auxiliary ladder does; resending would 400 identically.
-        agent._wire_reasoning_config = None
-        return None
     if getattr(agent, "_strict_reasoning_effort_rejected", False) is True:
         agent._wire_reasoning_config = None
         return None
     ephemeral_off = _consume_ephemeral_reasoning_off(agent)
-    cfg = agent.reasoning_config
+    if getattr(agent, "_reasoning_effort_rejected", False):
+        # The route rejected the configured LEVEL itself (#100536: ``reasoning.effort: max``). Omit the
+        # reasoning fields until the route changes (route default), as the auxiliary ladder does.
+        agent._wire_reasoning_config = None
+        return None
     if cfg is None:
-        # Unset effort: the profile's default (custom/OpenAI-compatible: medium) rather than the
-        # route's own, recorded below as what went out so a rejection of it lands in the branch above.
-        from agent.reasoning_params import unset_reasoning_default
+        # Unset effort: the profile's default (custom: medium), recorded below as what went out.
         cfg = unset_reasoning_default(agent)
+    cfg = clamp_config_to_levels(cfg, getattr(agent, "_reasoning_effort_levels", None))  # #164122
     if getattr(agent, "_reasoning_disable_rejected", False):
         # The route rejects disables. Resend exactly what the session has
         # been sending — the user's own config — so the retry lands on the
@@ -150,7 +148,9 @@ def _reasoning_config_for_wire(agent):
         # disable is *mandatory-on* gets the floor effort (closest to what
         # the user asked for); a relay that does not know the field gets
         # nothing (route default).
-        if isinstance(cfg, dict) and (cfg.get("enabled") is False or cfg.get("effort") == "none"):
+        if isinstance(cfg, dict) and (
+            cfg.get("enabled") is False or cfg.get("effort") == "none"
+        ):
             if getattr(agent, "_reasoning_floor_required", False):
                 from agent.auxiliary_reasoning_floor import REASONING_FLOOR_EFFORT
                 floored = {**cfg, "enabled": True, "effort": REASONING_FLOOR_EFFORT}
@@ -166,7 +166,6 @@ def _reasoning_config_for_wire(agent):
     # disable (drop the disable) from a rejected level (drop the reasoning fields).
     agent._wire_reasoning_config = cfg
     return cfg
-
 
 class ReasoningParamsMixin:
     """Reasoning-parameter gating and echo policy (see module docstring)."""

@@ -10,6 +10,8 @@ from typing import Optional
 from agent.delegation_launch import effective_tool_ceiling, exact_tool_surface, narrow_tool_surface
 from tools.deferral import ToolSearchConfig, assemble_tool_defs
 
+from tools.user_device.schema import apply_device_parameter
+
 logger = logging.getLogger("tools.mcp.client")
 
 # Serializes in-place swaps of ``agent.tools`` / ``agent.valid_tool_names`` by
@@ -111,18 +113,15 @@ def _publish_tool_snapshot(
         if retained_names is not None:
             new_names = retained_names
             staged_engine_names.intersection_update(retained_names)
+        engine_names = getattr(agent, "_context_engine_tool_names", None)
+        retained_engine_names = (set(engine_names) | staged_engine_names) if isinstance(engine_names, set) else None
+        if retained_names is not None and retained_engine_names is not None:
+            retained_engine_names.intersection_update(new_names)
         # Record the generation (the one read BEFORE the build: a registration that landed during it may
         # be missing from these definitions) and selection even when unchanged, so an in-flight older
         # caller can't clobber.
         agent._tool_snapshot_generation = max(published_gen, snapshot_generation)
         agent._tool_snapshot_selection = selection
-        engine_names = getattr(agent, "_context_engine_tool_names", None)
-        if isinstance(engine_names, set):
-            retained_engine_names = set(engine_names) | staged_engine_names
-            if retained_names is not None:
-                retained_engine_names.intersection_update(new_names)
-        else:
-            retained_engine_names = None
         # Same name set: nothing to publish, unless the caller is content_aware
         # (explicit reload, compaction) and the serialized schema bytes moved. Context-engine
         # routing still reconciles: a stale post-build name must not outlive its tool grant.
@@ -423,6 +422,8 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     context_engine_names = getattr(agent, "_context_engine_tool_names", None)
     if isinstance(context_engine_names, set):
         context_engine_names.intersection_update(merged_names)
+    # A pin keeps its bytes, except the ``device`` parameter, which follows the device this agent was built for.
+    merged = apply_device_parameter(agent, merged)
     changed = merged != fresh_defs
     if changed:
         with _agent_tools_lock:
