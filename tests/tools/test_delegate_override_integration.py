@@ -11,29 +11,28 @@ import hermes_yaml as yaml
 
 from run_agent import AIAgent
 from tests.fakes.fake_llm_provider import Error, FakeLLMServer, Text, write_hermes_home
-from tests.fakes.providers.gemini_native import HERMES_CONFIG, HERMES_ENV, MODEL_ID, GeminiFake, Text as GeminiText
+from tests.fakes.providers.anthropic_messages import (
+    MODEL_ID, AnthropicMessagesServer, Reply as AnthropicReply, Text as AnthropicText,
+)
 from agent.subagents.spawn import delegate_task
 
 
 def test_provider_only_uses_saved_profile_default_not_parent_switched_model(tmp_path, monkeypatch):
-    """A valid saved Gemini default must survive preflight despite the parent's GPT model."""
+    """A valid saved Anthropic default must survive preflight despite the parent's GPT model."""
     monkeypatch.delenv("HERMES_IGNORE_USER_CONFIG", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
-    with GeminiFake(tmp_path / "gemini-fake", [GeminiText("saved Gemini default completed")]) as server:
+    with AnthropicMessagesServer([AnthropicReply([AnthropicText("saved Anthropic default completed")])]) as server:
         home = tmp_path / "hermes-test-home"
         monkeypatch.setenv("HERMES_HOME", str(home))
         home.mkdir(parents=True)
         (home / "config.yaml").write_text(yaml.safe_dump({
-            "model": {"provider": "gemini", "default": MODEL_ID}, **HERMES_CONFIG,
+            "model": {"provider": "anthropic", "default": MODEL_ID, "base_url": server.base_url},
             "agent": {"api_max_retries": 1},
             "delegation": {"fallback_providers": []},
             "telemetry": {"shared_metrics": {"enabled": False, "send": False}},
         }), encoding="utf-8")
-        (home / ".env").write_text("GOOGLE_API_KEY=" + HERMES_ENV["GEMINI_API_KEY"] + "\n", encoding="utf-8")
+        (home / ".env").write_text("ANTHROPIC_API_KEY=fixture-anthropic-secret\n", encoding="utf-8")
         protected = {path: path.read_bytes() for path in (home / "config.yaml", home / ".env")}
-        proxy_env = server.child_env()
-        for key, value in proxy_env.items():
-            monkeypatch.setenv(key, value)
         parent = AIAgent(
             provider="custom", model="gpt-6-luna", base_url="http://127.0.0.1:9731/v1", api_key="parent-secret",
             enabled_toolsets=["file"], quiet_mode=True, skip_context_files=True, skip_memory=True,
@@ -41,7 +40,7 @@ def test_provider_only_uses_saved_profile_default_not_parent_switched_model(tmp_
         )
         try:
             raw = delegate_task(
-                tasks=[{"goal": "Use the saved profile default", "provider": "gemini"}],
+                tasks=[{"goal": "Use the saved profile default", "provider": "anthropic"}],
                 parent_agent=parent)
         finally:
             parent.close()
@@ -49,14 +48,14 @@ def test_provider_only_uses_saved_profile_default_not_parent_switched_model(tmp_
         result = json.loads(raw)
         (entry,) = result["results"]
         assert entry["status"] == "completed", entry
-        assert entry["summary"] == "saved Gemini default completed"
+        assert entry["summary"] == "saved Anthropic default completed"
         assert entry["route"]["resolved_model"] == MODEL_ID
-        assert entry["route"]["resolved_provider"] == "gemini"
-        (request,) = server.main_calls()
-        assert request.model == MODEL_ID
-        assert all(host not in {"generativelanguage.googleapis.com", "aiplatform.googleapis.com"}
-                   for host in server.refused_hosts)
-        assert all(secret not in json.dumps(result) for secret in ("parent-secret", HERMES_ENV["GEMINI_API_KEY"]))
+        assert entry["route"]["resolved_provider"] == "anthropic"
+        (request,) = server.main_requests()
+        assert request["body"]["model"] == MODEL_ID
+        assert request["x_api_key"] == "fixture-anthropic-secret"
+        assert server.schema_errors() == []
+        assert all(secret not in json.dumps(result) for secret in ("parent-secret", "fixture-anthropic-secret"))
         assert {path: path.read_bytes() for path in protected} == protected
 
 
@@ -856,7 +855,7 @@ def test_disabled_unavailable_and_static_conflict_routes_refuse_before_inference
         monkeypatch.setenv("HERMES_HOME", str(home))
 
         profiles = {
-            "disabled-worker": ("disabled-secret", {"gemini": {"enabled": False}}),
+            "disabled-worker": ("disabled-secret", {"anthropic": {"enabled": False}}),
             "unavailable-worker": (None, {}),
             "conflict-worker": ("conflict-secret", {}),
             "valid-worker": ("valid-sibling-key", {}),
@@ -887,11 +886,11 @@ def test_disabled_unavailable_and_static_conflict_routes_refuse_before_inference
         try:
             raw = delegate_task(tasks=[
                 {"goal": "Disabled provider must not run", "profile": "disabled-worker",
-                 "model": "fake-model", "provider": "gemini"},
+                 "model": "fake-model", "provider": "anthropic"},
                 {"goal": "Unavailable provider must not run", "profile": "unavailable-worker",
                  "model": "fake-model", "provider": "not-a-real-provider-mrefusal1"},
                 {"goal": "Known static conflict must not run", "profile": "conflict-worker",
-                 "model": "gpt-6-luna", "provider": "gemini"},
+                 "model": "gpt-6-luna", "provider": "anthropic"},
                 {"goal": "Valid sibling runs", "profile": "valid-worker"},
             ], parent_agent=parent)
         finally:
@@ -906,7 +905,7 @@ def test_disabled_unavailable_and_static_conflict_routes_refuse_before_inference
             assert entries[index]["route"]["refused"] is True, entries[index]
         assert "disabled" in entries[0]["error"].lower()
         assert "not-a-real-provider-mrefusal1" in json.dumps(entries[1])
-        assert "gpt-6-luna" in entries[2]["error"] and "gemini" in entries[2]["error"]
+        assert "gpt-6-luna" in entries[2]["error"] and "anthropic" in entries[2]["error"]
         assert entries[3]["status"] == "completed", entries[3]
         assert entries[3]["summary"] == "valid sibling completed"
 

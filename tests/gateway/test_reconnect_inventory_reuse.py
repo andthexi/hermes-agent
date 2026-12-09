@@ -331,6 +331,53 @@ async def test_inventory_cache_invalidates_on_config_registry_check_fn_or_agent_
 
 
 @pytest.mark.asyncio
+async def test_inventory_cache_survives_config_timestamp_settling(tmp_path, monkeypatch):
+    """An unchanged config crossing the racy window is not an inventory invalidation."""
+    from gateway import session_local_inventory
+    from gateway.session_controls import AuthorityConnection
+    import utils.files
+
+    fresh = [True]
+    monkeypatch.setattr(utils.files, "mtime_is_racy", lambda _mtime_ns: fresh[0])
+    calls = []
+    real_inventory = session_local_inventory.session_inventory
+
+    def counting_inventory(*args, **kwargs):
+        calls.append(1)
+        return real_inventory(*args, **kwargs)
+
+    monkeypatch.setattr(session_local_inventory, "session_inventory", counting_inventory)
+    _home, store, _runner, authority = await _make_authority(tmp_path, monkeypatch)
+    conn = AuthorityConnection(authority, object(), {"user_id": "human"})
+    try:
+        created = await _rpc(conn, "session.create", request_id="settle", source="gui", cwd=str(tmp_path))
+        assert len(calls) == 1
+        fresh[0] = False
+        await _rpc(conn, "session.info", session_id=created["session_id"])
+        assert len(calls) == 1
+    finally:
+        await conn.close()
+        store.close_all_db_handles()
+
+
+def test_inventory_config_fingerprint_detects_same_tick_edits(tmp_path, monkeypatch):
+    """A stable fingerprint must still see same-size writes on coarse-clock filesystems."""
+    from gateway.session_local_inventory import _config_file_fingerprint
+    import utils
+    import utils.files
+
+    path = tmp_path / "config.yaml"
+    path.write_text("model: a\n")
+    signature = utils.file_signature(path.stat())
+    monkeypatch.setattr(utils, "file_signature", lambda _stat: signature)
+    monkeypatch.setattr(utils.files, "mtime_is_racy", lambda _mtime_ns: False)
+    before = _config_file_fingerprint(tmp_path)
+    assert before is not None
+    path.write_text("model: b\n")
+    assert _config_file_fingerprint(tmp_path) != before
+
+
+@pytest.mark.asyncio
 async def test_post_restart_reconnect_still_refreshes_policy_and_hooks(tmp_path, monkeypatch):
     """When replay_epoch mismatches (gateway restart / overflow), replay_from is None so resume
     still runs full policy refresh and profile hook sync."""

@@ -622,15 +622,15 @@ def test_provider_only_static_preflight_uses_saved_default_not_switched_credenti
     from tools.delegate_tool_validation import _preflight_route_pair
     from hermes_cli.models_validate import static_model_provider_conflict
 
-    task = {"goal": "provider only", "provider": "gemini"}
+    task = {"goal": "provider only", "provider": "anthropic"}
     option, error = TaskRouteOptions.parse(task, 0)
     assert error is None and option is not None
-    profile_config = {"model": {"provider": "gemini", "default": "gemini-2.5-pro",
+    profile_config = {"model": {"provider": "anthropic", "default": "claude-sonnet-4-5-e2e",
                                  "base_url": "http://127.0.0.1:9731/v1", "api_key": "saved-profile-key"}}
     switched_route = TaskRoute({"model": "gpt-6-luna", "provider": "custom"}, {}, profile_home=Path("/profile"))
 
-    assert static_model_provider_conflict("gpt-6-luna", "gemini") is not None
-    assert static_model_provider_conflict("gemini-2.5-pro", "gemini") is None
+    assert static_model_provider_conflict("gpt-6-luna", "anthropic") is not None
+    assert static_model_provider_conflict("claude-sonnet-4-5-e2e", "anthropic") is None
     _preflight_route_pair(option, switched_route.creds, profile_config, switched_route, Parent(), 0)
 
 
@@ -646,7 +646,7 @@ def test_provider_only_saved_default_static_conflict_precedes_credentials(tmp_pa
     worker.mkdir(parents=True)
     (worker / "config.yaml").write_text(yaml.safe_dump({
         "model": {"provider": "custom", "default": "gpt-6-luna"},
-        "providers": {"gemini": {"api": "http://127.0.0.1:9731/v1", "key_env": "MISSING_GEMINI_KEY"}},
+        "providers": {"anthropic": {"api": "http://127.0.0.1:9731/v1", "key_env": "MISSING_ANTHROPIC_KEY"}},
     }), encoding="utf-8")
     monkeypatch.setattr(Path, "home", lambda: host_home)
     monkeypatch.setenv("HOME", str(host_home))
@@ -660,10 +660,10 @@ def test_provider_only_saved_default_static_conflict_precedes_credentials(tmp_pa
         raise AssertionError("invalid saved default must refuse before credential resolution")
     monkeypatch.setattr(delegate_tool_options, "_provider_credentials", resolve_credentials)
 
-    task = {"goal": "static conflict beats auth", "profile": "worker", "provider": "gemini"}
+    task = {"goal": "static conflict beats auth", "profile": "worker", "provider": "anthropic"}
     options, errors = resolve_task_options([task])
     (route,) = resolve_task_routes([task], {}, Parent(), [TaskRoute({}, {})], options, errors)
 
     assert route.error is not None
-    assert "gpt-6-luna" in route.error and "gemini" in route.error
+    assert "gpt-6-luna" in route.error and "anthropic" in route.error
     assert credentials == []

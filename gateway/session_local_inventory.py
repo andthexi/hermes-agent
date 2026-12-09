@@ -184,8 +184,14 @@ def _config_file_fingerprint(profile_id):
     if not profile_id:
         return None
     try:
-        from hermes_cli.config_backend import config_cache_version
-        return config_cache_version(Path(str(profile_id)) / 'config.yaml')
+        from agent.safe_worker_policy import worker_config_snapshot
+        from hermes_cli.config_backend import config_cache_version, supports_file_tooling
+        path = Path(str(profile_id)) / 'config.yaml'
+        if supports_file_tooling() and worker_config_snapshot() is None:
+            from utils import file_cache_version
+            # Long-lived inventory keys must not change when a racy digest expires.
+            return file_cache_version(path, always_digest=True)
+        return config_cache_version(path)
     except (FileNotFoundError, OSError, ImportError):
         return None
 

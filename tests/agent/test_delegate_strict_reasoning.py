@@ -569,12 +569,11 @@ def test_chat_profile_rejects_none_when_final_extra_body_reenables_reasoning():
 
 
 def test_gemini_hidden_thoughts_keeps_exact_enabled_level():
-    from providers import get_provider_profile
-
-    profile = get_provider_profile("gemini")
+    # Google left core; the generic transport still owns Gemini carrier validation.
+    profile = None
     payload = ChatCompletionsTransport().build_kwargs(
         "gemini-3.8-flash", [{"role": "user", "content": "go"}], None,
-        provider_name="gemini", provider_profile=profile, base_url=profile.base_url,
+        provider_name="gemini", provider_profile=profile, base_url="https://generativelanguage.googleapis.com/v1beta",
         reasoning_config={"enabled": True, "effort": "high"}, strict_reasoning_effort=True,
         request_overrides={"extra_body": {"thinking_config": {"includeThoughts": False, "thinkingLevel": "high"}}},
     )
@@ -582,9 +581,8 @@ def test_gemini_hidden_thoughts_keeps_exact_enabled_level():
 
 
 def test_gemini_openai_compat_hidden_thoughts_keeps_exact_enabled_level():
-    from providers import get_provider_profile
-
-    profile = get_provider_profile("gemini")
+    # Google left core; the generic transport still owns Gemini carrier validation.
+    profile = None
     payload = ChatCompletionsTransport().build_kwargs(
         "gemini-3.8-flash", [{"role": "user", "content": "go"}], None,
         provider_name="gemini", provider_profile=profile,
@@ -600,38 +598,35 @@ def test_gemini_openai_compat_hidden_thoughts_keeps_exact_enabled_level():
 
 
 def test_gemini_hidden_thoughts_alone_cannot_prove_reasoning_disabled():
-    from providers import get_provider_profile
-
-    profile = get_provider_profile("gemini")
+    # Google left core; the generic transport still owns Gemini carrier validation.
+    profile = None
     with pytest.raises(ValueError, match="cannot be carried"):
         ChatCompletionsTransport().build_kwargs(
             "gemini-2.5-flash", [{"role": "user", "content": "go"}], None,
-            provider_name="gemini", provider_profile=profile, base_url=profile.base_url,
+            provider_name="gemini", provider_profile=profile, base_url="https://generativelanguage.googleapis.com/v1beta",
             reasoning_config={"enabled": False, "effort": "none"}, strict_reasoning_effort=True,
             request_overrides={"extra_body": {"thinking_config": {"includeThoughts": False}}},
         )
 
 
 def test_gemini_none_uses_actual_budget_zero_only_where_supported():
-    from providers import get_provider_profile
-
-    profile = get_provider_profile("gemini")
+    # Google left core; the generic transport still owns Gemini carrier validation.
+    profile = None
     payload = ChatCompletionsTransport().build_kwargs(
         "gemini-2.5-flash", [{"role": "user", "content": "go"}], None,
-        provider_name="gemini", provider_profile=profile, base_url=profile.base_url,
+        provider_name="gemini", provider_profile=profile, base_url="https://generativelanguage.googleapis.com/v1beta",
         reasoning_config={"enabled": False, "effort": "none"}, strict_reasoning_effort=True,
     )
     assert payload["extra_body"]["thinking_config"] == {"includeThoughts": False, "thinkingBudget": 0}
 
 
 def test_gemini_low_thinking_level_does_not_claim_reasoning_is_disabled():
-    from providers import get_provider_profile
-
-    profile = get_provider_profile("gemini")
+    # Google left core; the generic transport still owns Gemini carrier validation.
+    profile = None
     with pytest.raises(ValueError, match="cannot be carried"):
         ChatCompletionsTransport().build_kwargs(
             "gemini-3.8-flash", [{"role": "user", "content": "go"}], None,
-            provider_name="gemini", provider_profile=profile, base_url=profile.base_url,
+            provider_name="gemini", provider_profile=profile, base_url="https://generativelanguage.googleapis.com/v1beta",
             reasoning_config={"enabled": False, "effort": "none"}, strict_reasoning_effort=True,
         )
 

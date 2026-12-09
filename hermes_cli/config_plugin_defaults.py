@@ -304,6 +304,10 @@ def cached_profile_config(
     if path_key not in _LOAD_CONFIG_CACHE:
         return None
     user_sig, base_cache_sig = _load_config_cache_sig(config_path)
+    from hermes_cli.config_read_errors import FailedConfigRead
+    fallback = _load_config_cache_hit(path_key, base_cache_sig)
+    if isinstance(fallback, FailedConfigRead):
+        return copy.deepcopy(fallback) if want_deepcopy else fallback
     raw = {} if user_sig is None else _raw_config_cache_hit(path_key, user_sig)
     if raw is None:
         return None
