@@ -189,6 +189,37 @@ def test_save_config_does_not_resurrect_explicitly_deleted_plugin_override(confi
     assert load_user_config_effective()["agent"]["reasoning_effort"] == "high"
 
 
+@pytest.mark.parametrize("spelling", ["fast", "false", "90", "[max_turns]", "null"])
+def test_blocking_agent_ancestor_normalizes_runtime_without_inheriting_plugin_defaults(config_api, spelling):
+    _client, _home, config_path = config_api
+    config_path.write_text(f"plugins:\n  enabled: [fixture-defaults]\nagent: {spelling}\nmax_turns: 5\n",
+                           encoding="utf-8")
+    from hermes_cli.config import load_config, read_user_config_raw, save_config
+    from hermes_cli.config_effective import load_user_config_effective
+
+    raw = read_user_config_raw(config_path)
+    loaded = load_config()
+    assert loaded["agent"]["max_turns"] == 5
+    assert loaded["agent"].get("reasoning_effort") != "high"
+    assert load_user_config_effective()["agent"] == {}
+    save_config(loaded)
+    saved = read_user_config_raw(config_path)
+    assert saved["agent"] == raw["agent"]
+    assert load_config()["agent"]["max_turns"] == 5
+    assert "shared-skills" not in saved.get("skills", {}).get("external_dirs", [])
+
+
+def test_explicit_default_child_edit_replaces_blocking_ancestor_without_freezing_other_defaults(config_api):
+    _client, _home, config_path = config_api
+    config_path.write_text("plugins:\n  enabled: [fixture-defaults]\nagent: null\n", encoding="utf-8")
+    from hermes_cli.config import load_config, read_user_config_raw, save_config
+
+    loaded = load_config()
+    loaded["agent"]["max_turns"] = None
+    save_config(loaded, preserve_keys={("agent", "max_turns")})
+    assert read_user_config_raw(config_path)["agent"] == {"max_turns": None}
+
+
 def test_raw_source_removal_of_null_ancestor_reveals_default(config_api):
     _client, _home, config_path = config_api
     config_path.write_text(chr(10).join(["plugins:", "  enabled: [fixture-defaults]", "agent: null"]) + chr(10),

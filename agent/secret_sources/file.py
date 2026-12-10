@@ -7,7 +7,7 @@ import stat
 from pathlib import Path
 
 from agent.secret_sources.base import ErrorKind, FetchResult, SecretSource
-from agent.secret_scope import _decode_env_bytes, _parse_env_text
+from hermes_cli.dotenv_parser import decode_dotenv_bytes, parse_dotenv_text
 
 MAX_FILE_BYTES = 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
@@ -117,5 +117,5 @@ class FileSource(SecretSource):
         except (_UnsafeSecretFile, OSError, ValueError):
             return result.fail("Configured secret file is unreadable or violates the private-file policy.",
                                ErrorKind.INTERNAL)
-        result.secrets = _parse_env_text(_decode_env_bytes(contents))
+        result.secrets = {name: value for name, value in parse_dotenv_text(decode_dotenv_bytes(contents)) if value is not None}
         return result

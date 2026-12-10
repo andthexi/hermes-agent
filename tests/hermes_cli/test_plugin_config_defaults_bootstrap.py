@@ -29,6 +29,39 @@ def _write_plugin(root: Path, key: str, *, name: str | None = None, depends=None
     return plugin_dir
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("link_kind", ["home", "ancestor", "missing"])
+def test_collect_follows_retargeted_home_without_reset(tmp_path, monkeypatch, link_kind):
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    _write_plugin(first / "profile" / "plugins", "fixture", effort="low")
+    _write_plugin(second / "profile" / "plugins", "fixture", effort="high")
+    link = tmp_path / "selected"
+    if link_kind == "ancestor":
+        link.symlink_to(first, target_is_directory=True)
+        home = link / "profile"
+    else:
+        link.symlink_to(first / "profile", target_is_directory=True)
+        home = link
+    monkeypatch.setattr(plugins_config_defaults, "_BUNDLED_PLUGINS_DIR", bundled)
+    bootstrap = {"plugins": {"enabled": ["fixture"]}}
+    layers, before = collect_config_default_layers(home, bootstrap, {})
+    assert layers[0].values["agent"]["reasoning_effort"] == "low"
+    link.unlink()
+    if link_kind == "missing":
+        link.symlink_to(tmp_path / "absent", target_is_directory=True)
+        assert collect_config_default_layers(home, bootstrap, {})[0] == []
+        link.unlink()
+    link.symlink_to(second if link_kind == "ancestor" else second / "profile", target_is_directory=True)
+    layers, after = collect_config_default_layers(home, bootstrap, {})
+    assert layers[0].values["agent"]["reasoning_effort"] == "high"
+    assert after != before
+
+
 def test_effective_loader_composes_manifest_defaults_under_raw_user_values(tmp_path, monkeypatch):
     bundled = tmp_path / "bundled"
     home = tmp_path / "home"

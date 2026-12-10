@@ -34,6 +34,8 @@ CORE_RUNTIME_KEYS: dict[str, str] = {
     "agent.service_tier": "hermes_cli/cli_config_load.py::_cli_config_defaults and service-tier routing",
     "computer_use.backend": "plugins/computer_use/__init__.py configured_backend_name() (unset = cua)",
     "dashboard.kanban": "plugins/kanban/dashboard/plugin_api.py (bundled dashboard tab preferences)",
+    # Open dict read by available_personalities(); root ``personalities`` is the schema twin.
+    "agent.personalities": "hermes_cli/personality.py available_personalities()",
     "dashboard.sessions": "hermes_cli/web_server_session_relay.py sessions_mode() (legacy|gateway; unset = gateway, legacy on Hermes Cloud)",
 }
 

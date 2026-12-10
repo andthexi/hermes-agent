@@ -182,8 +182,11 @@ def collect_config_default_layers(
     signature binds declarations to the profile, the effective enable/disable lists, and the exact
     winning manifest membership/content.
     """
-    home_path = Path(home).expanduser().resolve()
     enabled, disabled = _effective_plugin_bootstrap(raw_bootstrap, managed_bootstrap)
+    # No enabled plugin can contribute defaults. Keep idle watcher reads filesystem-free;
+    # discovery below still resolves the live home on every enabled read, including retargeted links.
+    home_path = Path(home).expanduser()
+    home_path = home_path.resolve() if enabled else Path(os.path.abspath(home_path))
     project_enabled = os.environ.get("HERMES_ENABLE_PROJECT_PLUGINS") == "1"
     bootstrap = json.dumps({
         "enabled": sorted(enabled), "disabled": sorted(disabled), "project_enabled": project_enabled,

@@ -120,6 +120,10 @@ def restore_unedited_plugin_defaults(
                     _unset_nested(config, dotted)
                 else:
                     _set_nested(config, ancestor, copy.deepcopy(ancestor_value))
+                    if ancestor_parts == ("agent",) and "max_turns" in normalized_raw:
+                        # The runtime relocates this alias under agent. Restoring its raw
+                        # blocking ancestor must not discard the separately authored limit.
+                        config["max_turns"] = copy.deepcopy(normalized_raw["max_turns"])
                 continue
 
             config_blocks_path = False
