@@ -112,8 +112,7 @@ def exact_permission_names(agent: Any) -> frozenset[str] | None:
 
 
 def _repair_tool_name_ordinary(tool_name: str, valid_tool_names: set[str] | frozenset[str]) -> str | None:
-    """Repair casing, separators, CamelCase, doubled ``_tool`` suffixes and fuzzy matches."""
-    from difflib import get_close_matches
+    """Repair case, separators, CamelCase and doubled ``_tool`` suffixes only."""
     if not tool_name:
         return None
     for _xml_sep in ('"', "'", "<", ">"):
@@ -146,8 +145,7 @@ def _repair_tool_name_ordinary(tool_name: str, valid_tool_names: set[str] | froz
     for c in cands:
         if c and c in valid_tool_names:
             return c
-    matches = get_close_matches(lowered, valid_tool_names, n=1, cutoff=0.7)
-    return matches[0] if matches else None
+    return None
 
 
 def repair_tool_name(agent: Any, tool_name: str) -> str | None:

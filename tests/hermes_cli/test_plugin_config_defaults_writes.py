@@ -132,6 +132,36 @@ def test_explicit_sparse_patch_does_not_materialize_inherited_default(config_api
     assert "agent" not in raw and "skills" not in raw
 
 
+def test_effective_loader_rebuilds_when_enabled_plugin_default_manifest_changes(tmp_path, monkeypatch):
+    from hermes_cli import plugins_config_defaults
+    from hermes_cli.config_effective import _EFFECTIVE_CACHE, load_user_config_effective
+
+    home = tmp_path / "home"
+    home.mkdir()
+    plugin_dir = _plugin(home)
+    config_path = home / "config.yaml"
+    config_path.write_text("plugins:\n  enabled: [fixture-defaults]\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
+    monkeypatch.setattr(plugins_config_defaults, "_BUNDLED_PLUGINS_DIR", bundled)
+    _EFFECTIVE_CACHE.clear()
+
+    first = load_user_config_effective(config_path)
+    assert first["agent"]["reasoning_effort"] == "high"
+
+    manifest = plugin_dir / "plugin.yaml"
+    old_stat = manifest.stat()
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace("reasoning_effort: high", "reasoning_effort: low"),
+                        encoding="utf-8")
+    manifest.touch()
+    import os
+    os.utime(manifest, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+
+    second = load_user_config_effective(config_path)
+    assert second["agent"]["reasoning_effort"] == "low"
+
+
 def test_explicit_value_equal_to_default_is_persisted_and_survives_manifest_change(config_api):
     client, home, config_path = config_api
     response = client.put("/api/config", json={

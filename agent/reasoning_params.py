@@ -10,7 +10,33 @@ import time
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
 from agent.message_sanitization import matches_reasoning_echo_family
 from agent.reasoning_effort import clamp_config_to_levels
+from agent.route_verdicts import route_visit
 from utils import base_url_host_matches
+
+
+def recover_strict_child_reasoning_rejection(agent, retry, recovered_with_pool):
+    """Refuse, rather than remap, an explicitly selected child reasoning level."""
+    if getattr(agent, "_strict_reasoning_effort", False) is True:
+        requested = getattr(agent, "_strict_requested_reasoning_effort", None)
+        sent = getattr(agent, "_wire_reasoning_config", None)
+        if isinstance(requested, str) and isinstance(sent, dict) and sent.get("effort") == requested:
+            agent._strict_reasoning_effort_rejected = True
+            agent._wire_reasoning_config = None
+            retry.reasoning_mandatory_retry_visit = route_visit(agent)
+            return False, recovered_with_pool
+    return None
+
+def drop_rejected_reasoning_fields(agent, sent: dict) -> None:
+    """Omit rejected reasoning fields until the route changes (route default)."""
+    agent._reasoning_effort_rejected = True
+    agent._vprint(
+        f"{agent.log_prefix}⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using the route's default until the route changes, retrying...",
+        force=True, diagnostic=True,
+    )
+    logging.getLogger("agent.conversation_loop").warning(
+        "%sReasoning-disable recovery: dropping reasoning config for %s", agent.log_prefix, agent.model,
+    )
+
 
 # Static OpenRouter fallback when the live /v1/models capability cache is cold.
 _OPENROUTER_REASONING_PREFIXES = (

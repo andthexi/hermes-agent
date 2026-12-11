@@ -73,6 +73,45 @@ def _store_effective_cache(path_key: str, cache_sig: Optional[tuple[Any, ...]], 
         _EFFECTIVE_CACHE.pop(path_key, None)
 
 
+def _effective_cache_hit(
+    path_key: str, cache_sig: tuple[Any, ...],
+) -> Optional[tuple[dict[str, Any], dict[str, Any], Optional[bool]]]:
+    """``(effective, env_snapshot, root_is_mapping)`` cached for ``path_key`` while ``cache_sig``
+    and every referenced env value still match, else ``None``. Never mutate ``effective``."""
+    cached = _EFFECTIVE_CACHE.get(path_key)
+    if cached is None:
+        return None
+    n = len(cache_sig)
+    if cached[:n] != cache_sig or not all(_env_ref_lookup(k) == v for k, v in cached[n + 1].items()):
+        return None
+    return cached[n], cached[n + 1], cached[n + 2]
+
+
+def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool) -> Optional[dict[str, Any]]:
+    """A copy of the cached effective config without taking ``_CONFIG_LOCK``, or ``None``.
+
+    Same publication contract as ``_load_config_impl``: entries are replaced as whole tuples, so a
+    warm read never waits behind another profile's rebuild or a save (#142145). A strict read of a
+    root not yet checked as a mapping returns ``None`` so the locked path re-checks it."""
+    user_sig, source_cache_sig = _config._load_config_cache_sig(config_path)
+    if source_cache_sig is None:
+        return None
+    raw = _config._raw_config_cache_hit(path_key, user_sig) if user_sig is not None else {}
+    if user_sig is not None and raw is None:
+        # Read through the locked path so parse errors retain last-good and strict handling.
+        return None
+    managed = managed_scope.load_managed_config()
+    from hermes_cli.plugins_config_defaults import collect_config_default_layers
+
+    normalized = _config._normalize_root_model_keys(copy.deepcopy(raw or {}))
+    _layers, plugin_signature = collect_config_default_layers(config_path.parent, normalized, managed or {})
+    cache_sig = (*source_cache_sig, plugin_signature)
+    if (hit := _effective_cache_hit(path_key, cache_sig)) is None:
+        return None
+    effective, _, root_is_mapping = hit
+    return None if fail_closed and root_is_mapping is not True else copy.deepcopy(effective)
+
+
 def _effective(raw: dict[str, Any]) -> dict[str, Any]:
     if "agent" in raw:  # a non-mapping `agent:` reads as {}, as in load_config (#144067)
         raw = {**raw, "agent": section_mapping(raw, "agent")}
@@ -106,6 +145,31 @@ def _recover_user_raw(
     return copy.deepcopy(raw) if want_deepcopy else raw
 
 
+def _locked_effective_hit(
+    config_path: Path, path_key: str, user_sig, source_cache_sig, fail_closed: bool, backup: bool,
+) -> Optional[dict[str, Any]]:
+    """Check the plugin-aware effective cache under the config lock, validating strict roots."""
+    managed = managed_scope.load_managed_config()
+    raw = _config._raw_config_cache_hit(path_key, user_sig) if user_sig is not None else {}
+    if user_sig is not None and raw is None:
+        return None
+    from hermes_cli.plugins_config_defaults import collect_config_default_layers
+
+    normalized = _config._normalize_root_model_keys(copy.deepcopy(raw or {}))
+    _layers, plugin_signature = collect_config_default_layers(config_path.parent, normalized, managed or {})
+    cache_sig = (*source_cache_sig, plugin_signature) if source_cache_sig is not None else None
+    if cache_sig is None or (hit := _effective_cache_hit(path_key, cache_sig)) is None:
+        return None
+    effective, env_snapshot, root_is_mapping = hit
+    if fail_closed and root_is_mapping is not True:
+        loaded = read_config_doc(config_path)
+        if loaded is not None and not isinstance(loaded, dict):
+            raise TypeError("config.yaml root is not a mapping")
+        if backup:
+            _EFFECTIVE_CACHE[path_key] = (*cache_sig, effective, env_snapshot, True)
+    return copy.deepcopy(effective)
+
+
 @one_override_scope_per_read
 def load_user_config_effective(config_path: Optional[Path] = None, *, fail_closed: bool = False,
                                backup: bool = True) -> dict[str, Any]:
@@ -131,8 +195,15 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
     if config_path is None:
         config_path = _config.get_config_path()
     path_key = str(config_path)
+    if (warm := _unlocked_effective_hit(config_path, path_key, fail_closed)) is not None:
+        return warm
     with _config._CONFIG_LOCK:
         user_sig, source_cache_sig = _config._load_config_cache_sig(config_path)
+        if (hit := _locked_effective_hit(
+            config_path, path_key, user_sig, source_cache_sig, fail_closed, backup
+        )) is not None:
+            return hit
+
         raw: dict[str, Any] = {}
         recovered = False
         root_is_mapping: Optional[bool] = True if user_sig is None else None

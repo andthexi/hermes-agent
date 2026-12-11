@@ -389,7 +389,7 @@ def test_empty_child_runtime_dispatch_refuses_direct_and_executor_calls(tmp_path
 
         assert middleware_calls == []
         assert agent._repair_tool_call("TodoTool_tool") is None
-        assert legacy_agent._repair_tool_call("todoo_list") == "todo_list"
+        assert legacy_agent._repair_tool_call("todoo_list") is None
         legacy_result = runtime_helpers.invoke_tool(
             legacy_agent, "todo_list", {"todos": [{"id": "legacy", "content": "legacy dispatch remains"}]},
             "legacy-child",
