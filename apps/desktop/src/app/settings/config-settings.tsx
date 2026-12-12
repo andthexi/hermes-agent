@@ -43,14 +43,9 @@ import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 import { PanelEmpty } from '../overlays/panel'
 
 import { advancedSearchEntries as advancedSearchEntriesForPage } from './advanced-search'
-import {
-  type ConfigDraftEdit,
-  type ConfigSettingsDraft,
-  ConfigSettingsDraftContext,
-  recordDraftEdit,
-  saveDraftSnapshot
-} from './config-draft'
+import { type ConfigDraftEdit, type ConfigSettingsDraft, ConfigSettingsDraftContext, newConfigDraft, recordDraftEdit, saveDraftSnapshot, withOwnedFrom } from './config-draft'
 import { ConfigFieldsPresentation } from './config-fields-presentation'
+import { ownedConfigWrites } from './config-owned-writes'
 import { ConfigSettingsField } from './config-settings-field'
 import { configSubpageForField } from './config-subpages'
 import { ConfigTransferGroup } from './config-transfer'
@@ -60,7 +55,6 @@ import {
   clearsEnabledToolsets,
   configFieldValue,
   explicitConfigPatch,
-  explicitConfigPaths,
   getNested,
   mergeConfigPatch,
   sectionFieldEntries,
@@ -267,7 +261,9 @@ function isUnifiedGlobalModel(
   agentModel: boolean | undefined,
   subpage: string | undefined
 ): boolean {
-  return Boolean(redesign && activeSectionId === 'model' && !agentModel && (subpage === 'main' || subpage === undefined))
+  return Boolean(
+    redesign && activeSectionId === 'model' && !agentModel && (subpage === 'main' || subpage === undefined)
+  )
 }
 
 function filterConfigVisibleFields(
@@ -277,8 +273,7 @@ function filterConfigVisibleFields(
   agentModel: boolean | undefined,
   unifiedGlobalModel: boolean
 ): [string, ConfigFieldSchema][] {
-  const voiceFiltered =
-    activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config)) : fields
+  const voiceFiltered = activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config)) : fields
 
   return voiceFiltered.filter(
     ([key]) =>
@@ -338,7 +333,7 @@ function renderFallbackSection({
   description: string
   title: string
   unifiedGlobalModel: boolean
-  updateConfig: (next: HermesConfigRecord, edit: ConfigDraftEdit) => void
+  updateConfig: (next: HermesConfigRecord, edit?: ConfigDraftEdit) => void
 }): ReactNode {
   if (!(agentModel || unifiedGlobalModel) || !config) {
     return undefined
@@ -347,9 +342,7 @@ function renderFallbackSection({
   return (
     <FallbackModelsSection
       description={description}
-      onChange={value =>
-        updateConfig(setConfigField(config, 'fallback_providers', value), { paths: ['fallback_providers'] })
-      }
+      onChange={value => updateConfig(setConfigField(config, 'fallback_providers', value), { paths: ['fallback_providers'] })}
       title={title}
       value={configFieldValue(config, 'fallback_providers')}
     />
@@ -446,7 +439,7 @@ function ConfigSettingsInner({
   const pages = useSettingsPagesCopy()
   const owner = useSettingsOwner()
   const redesign = usePortalShell()
-  const compactAgent = Boolean(redesign && agentLayout)
+  const compactAgent = redesign && agentLayout
   const agentCopy = useAgentSettingsEditorCopy()
   const agentRows = useAgentSettingsLayoutCopy().rows
   const requestScope = useSettingsRequestScope(scopeProfile)
@@ -489,8 +482,6 @@ function ConfigSettingsInner({
   const [elevenLabsVoiceLabels, setElevenLabsVoiceLabels] = useState<Record<string, string>>({})
   const savedDiscoverySignatureRef = useRef<string | undefined>(undefined)
 
-  // The draft survives page presentation changes; only source paths explicitly edited by the user are written.
-  const configSeeded = useRef(false)
   const [saveVersion, setSaveVersion] = useState(() =>
     draft.current && draft.current.version > draft.current.savedVersion ? draft.current.version : 0
   )
@@ -508,47 +499,13 @@ function ConfigSettingsInner({
   // Refetches must not replace unsaved fields or redirect their eventual write.
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- scoped editor draft, not an atom mirror
   useEffect(() => {
-    if (loadedConfig && !configSeeded.current) {
-      if (!draft.current) {
-        draft.current = {
-          config: loadedConfig,
-          baseline: loadedConfig,
-          writeScope: owner ?? writeScope ?? scopeProfile,
-          version: 0,
-          savedVersion: 0,
-          editedPaths: new Map(),
-          personalityEdits: [],
-          removals: [],
-          queue: Promise.resolve()
-        }
-      }
-      configSeeded.current = true
-      const initial = draft.current?.config ?? loadedConfig
-      savedDiscoverySignatureRef.current = repoDiscoveryPolicySignature(repoDiscoveryPolicyFromConfig(initial))
-      setConfig(initial)
+    if (loadedConfig && !draft.current) {
+      draft.current = newConfigDraft(loadedConfig, owner ?? writeScope ?? scopeProfile)
+      savedDiscoverySignatureRef.current = repoDiscoveryPolicySignature(repoDiscoveryPolicyFromConfig(loadedConfig))
+      setConfig(loadedConfig)
     }
   }, [loadedConfig, draft, owner, writeScope, scopeProfile])
 
-  useEffect(() => {
-    let cancelled = false
-    void getHermesConfigRecord(requestScope, { rawSource: true })
-      .then(source => {
-        if (!cancelled) {
-          // A read finishing after a newer list edit must not replace that raw intent.
-          const pending = draft.current
-          const patch = pending ? explicitConfigPatch(pending.config, pending.editedPaths.keys()) : {}
-          setRawConfig(mergeConfigPatch(source, patch))
-          setRawConfigStatus('ready')
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setRawConfig(null)
-          setRawConfigStatus('error')
-        }
-      })
-    return () => void (cancelled = true)
-  }, [draft, requestScope, rawConfigRetry])
   // The seed above runs once. When another surface saves (Agent Overview,
   // Tools & Keys, …) this page's retained draft must adopt the new record —
   // otherwise navigating back to Voice shows the provider from when the page
@@ -563,7 +520,7 @@ function ConfigSettingsInner({
       return
     }
 
-    if (pending.version !== pending.savedVersion || pending.removals.length > 0) {
+    if (pending.version !== pending.savedVersion || pending.removals.length > 0 || Object.keys(pending.ownedIntent).length > 0) {
       return
     }
 
@@ -586,14 +543,34 @@ function ConfigSettingsInner({
       return
     }
 
-    configSeeded.current = false
+    draft.current = null
     savedDiscoverySignatureRef.current = undefined
     setConfig(null)
     setRawConfig(null)
     setRawConfigStatus('loading')
-    draft.current = null
     setSaveVersion(0)
   })
+
+  useEffect(() => {
+    let cancelled = false
+    void getHermesConfigRecord(requestScope, { rawSource: true })
+      .then(source => {
+        if (cancelled) {
+          return
+        }
+        const pending = draft.current
+        const patch = pending ? explicitConfigPatch(pending.config, pending.editedPaths.keys()) : {}
+        setRawConfig(mergeConfigPatch(source, patch))
+        setRawConfigStatus('ready')
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRawConfig(null)
+          setRawConfigStatus('error')
+        }
+      })
+    return () => void (cancelled = true)
+  }, [draft, requestScope, rawConfigRetry])
 
   useEffect(() => {
     let cancelled = false
@@ -630,9 +607,13 @@ function ConfigSettingsInner({
     const snapshot = config
 
     const t = window.setTimeout(() => {
-      // Serialize source patches with this draft so an older in-flight save cannot
-      // overwrite a newer edit or re-advance the baseline out of order.
+      // Chained onto the queue (not fired directly) so an older save that's
+      // still awaiting its response can't land after this one and undo its
+      // baseline advance — each save's diff is computed once its predecessor
+      // has fully resolved.
       pending.queue = pending.queue.then(async () => {
+        // A queued save still runs after the page closes (Esc mid-save): only
+        // a newer save of the same draft supersedes it.
         if (pending.savedVersion >= v) {
           return
         }
@@ -647,19 +628,17 @@ function ConfigSettingsInner({
 
           // Mirror the saved record into the shared cache so MCP/model surfaces
           // reflect the edit without their own refetch.
-          hermesConfigCacheWriter(pending.writeScope)(snapshot)
+          hermesConfigCacheWriter(pending.writeScope)(pending.baseline)
           const savedScope = pending.writeScope
-          setRawConfig(null)
-          setRawConfigStatus('loading')
-          setRawConfigRetry(current => current + 1)
-          const savedConfig = await getHermesConfigRecord(savedScope)
-          hermesConfigCacheWriter(savedScope)(savedConfig)
+
           recordSettingsSaved(patch, schema ?? {}, typeof savedScope === 'string' ? savedScope : savedScope?.profile)
 
           // The Memory summary's "active" provider is the saved one; reread it.
           if ('memory' in patch) {
             refreshMemoryStatus()
           }
+
+          afterPlainSave(patch)
 
           if (pending.version === v) {
             // The repo-discovery scan reads the ACTIVE agent's workspace
@@ -691,16 +670,15 @@ function ConfigSettingsInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- copy is stable; avoid re-scheduling autosave on locale change
   }, [config, draft, editsActiveAgent, onConfigSaved, owner, queryClient, saveVersion])
 
-  const retryRawConfig = () => {
-    setRawConfig(null)
-    setRawConfigStatus('loading')
-    setRawConfigRetry(current => current + 1)
-  }
-
-  const applyConfig = (next: HermesConfigRecord, edit: ConfigDraftEdit = {}) => {
+  /** *removed*: entries the user deleted in this edit (saved as `unset`, see saveDraftSnapshot). */
+  const applyConfig = (proposed: HermesConfigRecord, edit: ConfigDraftEdit = {}) => {
     if (!draft.current) {
       return
     }
+
+    // Owned keys change only through their own writes: a proposal's (even a stale one's) are ignored.
+    const next = withOwnedFrom(proposed, draft.current.config, draft.current.ownedKeys)
+
     const version = recordDraftEdit(draft.current, edit)
     draft.current.config = next
     setConfig(next)
@@ -725,6 +703,16 @@ function ConfigSettingsInner({
 
     applyConfig(next, edit)
   }
+
+  const { afterPlainSave, importConfig, registerOwnedKeys, runBackendWrite, runOwnedSave } = ownedConfigWrites({
+    applyConfig,
+    config,
+    draft,
+    failedMessage: c.autosaveFailed,
+    queryClient,
+    setConfig,
+    wipeConfirmTitle: c.toolsetsWipeConfirm
+  })
 
   const sectionFields = useMemo(() => {
     if (!schema || !config) {
@@ -788,31 +776,38 @@ function ConfigSettingsInner({
     [activeSectionId, agentModel, compactAgent, config, locale, redesign, schema, t]
   )
 
-  function handleImport(e: ChangeEvent<HTMLInputElement>) {
+  const retryRawConfig = () => {
+    setRawConfig(null)
+    setRawConfigStatus('loading')
+    setRawConfigRetry(current => current + 1)
+  }
+
+  const handleImport = (e: ChangeEvent<HTMLInputElement>) => {
     if (rawConfigStatus !== 'ready') {
       e.target.value = ''
       return
     }
 
     const file = e.target.files?.[0]
-
     if (!file) {
       return
     }
-
     const reader = new FileReader()
-
+    const pending = draft.current
     reader.onload = () => {
+      if (!mounted.current || draft.current !== pending) {
+        return
+      }
       try {
         const imported = JSON.parse(String(reader.result)) as HermesConfigRecord
-        updateConfig(imported, { paths: explicitConfigPaths(imported) })
-        setRawConfig(previous => (previous ? mergeConfigPatch(previous, imported) : previous))
-        notify({ kind: 'success', title: c.imported, message: t.common.saving })
+        importConfig(imported, () => {
+          setRawConfig(previous => (previous ? mergeConfigPatch(previous, imported) : previous))
+          notify({ kind: 'success', title: c.imported, message: t.common.saving })
+        })
       } catch (err) {
         notifyError(err, c.invalidJson)
       }
     }
-
     reader.readAsText(file)
     e.target.value = ''
   }
@@ -839,17 +834,6 @@ function ConfigSettingsInner({
   const renderPage = (children: ReactNode, defaultsExtra?: ReactNode) => (
     <SettingsContent>
       <SettingsProfileScope badgeForProfile={modelBadgeForProfile} className="mb-5" />
-      {rawConfigStatus === 'error' && (
-        <div
-          className="flex items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/5 p-3"
-          role="alert"
-        >
-          <span className="text-sm">{c.failedLoad}</span>
-          <Button onClick={retryRawConfig} size="sm">
-            {t.common.refresh}
-          </Button>
-        </div>
-      )}
       <ModelSectionSlot
         activeSectionId={activeSectionId}
         agentModel={agentModel}
@@ -876,6 +860,12 @@ function ConfigSettingsInner({
       />
       {/* Untitled blocks (device prefs, memory layers, the fields card) keep the page rhythm; an
           agent page lays its blocks out itself (settings-editor.css). */}
+      {rawConfigStatus === 'error' && (
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/5 p-3" role="alert">
+          <span className="text-sm">{c.failedLoad}</span>
+          <Button onClick={retryRawConfig} size="sm">{t.common.refresh}</Button>
+        </div>
+      )}
       {wrapGenericFields(agentModel, unifiedGlobalModel, compactAgent, children)}
       <input
         accept=".json,application/json"
@@ -927,7 +917,7 @@ function ConfigSettingsInner({
   const renderField = (entry: [string, ConfigFieldSchema]) => (
     <ConfigSettingsField
       agentRows={agentRows}
-      compactAgent={compactAgent}
+      compactAgent={Boolean(compactAgent)}
       config={config}
       elevenLabsVoiceLabels={elevenLabsVoiceLabels}
       elevenLabsVoiceOptions={elevenLabsVoiceOptions}
@@ -935,6 +925,11 @@ function ConfigSettingsInner({
       failedLoadLabel={c.failedLoad}
       key={entry[0]}
       loadingLabel={t.common.loading}
+      onCommandProvider={value =>
+        void runOwnedSave({ 'stt.provider': value }).catch(err => notifyError(err, c.autosaveFailed))
+      }
+      onOwnedKeys={registerOwnedKeys}
+      onSelectProvider={(value, write) => runBackendWrite(write, { 'stt.provider': value })}
       rawConfig={rawConfig}
       rawConfigStatus={rawConfigStatus}
       requestScope={requestScope}
@@ -969,7 +964,7 @@ function ConfigSettingsInner({
   const renderFields = (list: [string, ConfigFieldSchema][], empty = false) => (
     <ConfigFieldsPresentation
       advancedExtra={activeSectionId === 'memory' ? memoryLayers : undefined}
-      compactAgent={compactAgent}
+      compactAgent={Boolean(compactAgent)}
       emptyDesc={c.emptyDesc}
       emptyTitle={c.emptyTitle}
       renderField={renderField}
@@ -987,11 +982,7 @@ function ConfigSettingsInner({
       {showDesktopSettings && (
         <>
           <DesktopDeviceSettings />
-          <ConfigTransferGroup
-            importInputRef={importInputRef}
-            onConfigSaved={onConfigSaved}
-            profile={writeScope ?? scopeProfile}
-          />
+          <ConfigTransferGroup importInputRef={importInputRef} onConfigSaved={onConfigSaved} profile={writeScope ?? scopeProfile} />
           {redesign && <AdvancedGlobalLinks />}
         </>
       )}

@@ -186,7 +186,7 @@ and Desktop process stop) and session close/reset end them. Depth>0 delegations 
 (`_model_background_value`), so a stop recurses through the child's own `_active_children` fan-out; an
 interrupted entry's `summary` is the child's last real assistant text (`_build_result_entry`). API: `apps/docs/content/en/developer-guide/subagent-lifecycle-api.md`.
 
-**Delegation task inputs:** `tasks[]` supports profile/model/provider/reasoning, persona, exact tools/skills and max_iterations; exact grants are runtime-enforced, not an OS sandbox.
+**Delegation inputs:** `tasks[]`: profile/model/provider/reasoning, persona, exact tools/skills, max_iterations; grants enforced by runtime, not an OS sandbox.
 
 ## Tests
 

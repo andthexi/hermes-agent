@@ -6,7 +6,7 @@ from agent import session_worktrees
 from tools import calls
 from tools.code_kernel import CellAuthority
 from tools.context import current_exact_tool_scope, exact_tool_scope
-from tools.file_tools_read_tracking import is_programmatic_read
+from tools.builtin.files.tracking import is_programmatic_read
 
 
 def test_cell_dispatch_binds_exact_scope_and_shared_sandbox_context(monkeypatch):

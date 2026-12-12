@@ -1,6 +1,6 @@
 import type { Dispatch, SetStateAction } from 'react'
 
-import type { ProfileScope } from '@/hermes'
+import type { ProfileScope, SelectToolsetProviderResponse } from '@/hermes'
 import type { ConfigFieldSchema } from '@/types/config-field-schema'
 import type { HermesConfigRecord } from '@/types/hermes'
 
@@ -12,8 +12,16 @@ import { HostGatedConfigField } from './host-gated-config-field'
 import { MemoryConnect } from './memory/connect'
 import { ProviderConfigPanel } from './memory/provider-config-panel'
 import { PersonalityField } from './personality-field'
+import { SttProviderField } from './stt-provider-field'
 
-const VOICE_MODE_LABELS = { chained: 'Chained', 'gpt-live': 'GPT-Live' }
+// Brand names stay identical on every voice-mode surface.
+const VOICE_MODE_LABELS = {
+  auto: 'Auto',
+  chained: 'Chained',
+  'gpt-live': 'GPT-Live',
+  'grok-live': 'Grok Voice',
+  'gemini-live': 'Gemini Live'
+}
 
 type AgentConfigRows = Record<string, readonly [string, string]>
 type ConfigFieldEntry = [string, ConfigFieldSchema]
@@ -36,6 +44,9 @@ interface ConfigSettingsFieldProps {
   failedLoadLabel: string
   setRawConfig: Dispatch<SetStateAction<HermesConfigRecord | null>>
   updateConfig: (next: HermesConfigRecord, edit?: ConfigDraftEdit) => void
+  onCommandProvider: (value: string) => void
+  onOwnedKeys: (keys: readonly string[]) => void
+  onSelectProvider: (value: string, write: () => Promise<SelectToolsetProviderResponse>) => Promise<unknown>
 }
 
 function descriptionOverride(
@@ -53,7 +64,7 @@ function descriptionOverride(
 }
 
 function optionsFor(
-  key: string, config: HermesConfigRecord, voiceOptions: string[] | null,
+  key: string, config: HermesConfigRecord, voiceOptions: string[] | null, schema: ConfigFieldSchema,
 ): string[] | undefined {
   const value = getNested(config, key)
 
@@ -61,17 +72,17 @@ function optionsFor(
     return enumOptionsFor(key, value, config, voiceOptions ?? undefined)
   }
 
-  return enumOptionsFor(key, value, config)
+  return enumOptionsFor(key, value, config, undefined, schema.options)
 }
 
 function labelsFor(
-  key: string, compactAgent: boolean, voiceLabels: Record<string, string>,
+  key: string, voiceLabels: Record<string, string>,
 ): Record<string, string> | undefined {
   if (key === 'tts.elevenlabs.voice_id') {
     return voiceLabels
   }
 
-  if (compactAgent && key === 'voice.voice_chat_mode') {
+  if (key === 'voice.voice_chat_mode') {
     return VOICE_MODE_LABELS
   }
 
@@ -114,7 +125,10 @@ export function ConfigSettingsField({
   loadingLabel,
   failedLoadLabel,
   setRawConfig,
-  updateConfig
+  updateConfig,
+  onCommandProvider,
+  onOwnedKeys,
+  onSelectProvider
 }: ConfigSettingsFieldProps) {
   const [key, field] = entry
   const selectedScope = writeScope ?? scopeProfile
@@ -132,13 +146,30 @@ export function ConfigSettingsField({
     )
   }
 
+  if (key === 'stt.provider') {
+    return (
+      <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`}>
+        <SttProviderField
+          config={config}
+          descriptionOverride={descriptionOverride(key, compactAgent, voiceModeDescription, agentRows)}
+          labelOverride={compactAgent ? agentRows[key]?.[0] : undefined}
+          onCommandProvider={onCommandProvider}
+          onOwnedKeys={onOwnedKeys}
+          onSelect={onSelectProvider}
+          profile={writeScope ?? requestScope}
+          schema={field}
+        />
+      </div>
+    )
+  }
+
   if (key === 'display.personality') {
     return (
       <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`}>
         <PersonalityField
           config={config}
           descriptionOverride={descriptionOverride(key, compactAgent, voiceModeDescription, agentRows)}
-          enumOptions={optionsFor(key, config, elevenLabsVoiceOptions)}
+          enumOptions={optionsFor(key, config, elevenLabsVoiceOptions, field)}
           labelOverride={compactAgent ? agentRows[key]?.[0] : undefined}
           onConfigChange={updateConfig}
           profile={writeScope ?? requestScope}
@@ -172,15 +203,14 @@ export function ConfigSettingsField({
           : undefined}
         descriptionOverride={descriptionOverride(key, compactAgent, voiceModeDescription, agentRows)}
         disabled={isDisabled}
-        enumOptions={optionsFor(key, config, elevenLabsVoiceOptions)}
+        enumOptions={optionsFor(key, config, elevenLabsVoiceOptions, field)}
         labelOverride={compactAgent ? agentRows[key]?.[0] : undefined}
         onChange={onFieldChange}
-        optionLabels={labelsFor(key, compactAgent, elevenLabsVoiceLabels)}
+        optionLabels={labelsFor(key, elevenLabsVoiceLabels)}
         placeholder={placeholderFor(isPluginList, rawConfigStatus, loadingLabel, failedLoadLabel)}
         profile={writeScope ?? requestScope}
         schema={field}
         schemaKey={key}
-        segmented={compactAgent && key === 'voice.voice_chat_mode'}
         value={valueFor(key, config, rawConfig, isPluginList)}
       />
       {externalMemory

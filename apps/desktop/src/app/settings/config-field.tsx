@@ -10,6 +10,7 @@ import { renderConfigFieldValue } from './config-field-value'
 import { CONTROL_TEXT, FIELD_DESCRIPTIONS, FIELD_LABELS } from './constants'
 import { FallbackModelsField } from './fallback-models-field'
 import { fieldCopyForSchemaKey } from './field-copy'
+import { fieldDisplayValue, schemaSelectOptions } from './helpers'
 import { ListRow, ToggleRow } from './primitives'
 
 export interface ConfigFieldProps {
@@ -22,13 +23,14 @@ export interface ConfigFieldProps {
   /** Options listed but not selectable on that machine (shown dimmed). */
   disabledOptions?: readonly string[]
   optionLabels?: Record<string, string>
+  /** Per-option note shown beside the label in the open list only (e.g. a provider's readiness). */
+  optionHints?: Record<string, string>
   onChange: (value: unknown) => void
   descriptionExtra?: ReactNode
-  placeholder?: string
   descriptionOverride?: string
   /** Page-specific title (agent settings name rows as the Figma page draws them). */
   labelOverride?: string
-  segmented?: boolean
+  placeholder?: string
 }
 
 export function parseListFieldDraft(raw: string): string[] {
@@ -49,19 +51,20 @@ export function parseListFieldDraft(raw: string): string[] {
 export function ConfigField({
   schemaKey,
   schema,
-  value,
+  value: storedValue,
   enumOptions,
+  disabled,
   disabledOptions,
   optionLabels,
+  optionHints,
   onChange,
   descriptionExtra,
-  disabled = false,
-  placeholder,
   descriptionOverride,
   labelOverride,
-  segmented = false
+  placeholder
 }: ConfigFieldProps) {
   const { t } = useI18n()
+  const value = fieldDisplayValue(schemaKey, storedValue)
   const c = t.settings.config
 
   const label =
@@ -93,7 +96,6 @@ export function ConfigField({
 
   const mergeDescription = schema.plugin_default ? schema.merge_description : undefined
   const fullDescription = [description, mergeDescription].filter(Boolean).join(' ')
-
   const descriptionNode: ReactNode = descriptionExtra ? (
     <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
       {fullDescription}
@@ -144,22 +146,22 @@ export function ConfigField({
     )
   }
 
-  const selectOptions = enumOptions ?? (schema.type === 'select' ? (schema.options ?? []).map(String) : undefined)
+  const selectOptions = enumOptions ?? schemaSelectOptions(schemaKey, schema, value)
 
   const selectField = renderConfigFieldSelect({
     copy: c,
     disabledOptions,
     onChange,
+    optionHints,
     optionLabels,
     options: selectOptions,
     renderRow: row,
     schema,
     schemaKey,
-    value,
-    segmented
+    value
   })
 
-  if (selectField) {
+  if (selectField !== undefined) {
     return selectField
   }
 
@@ -177,7 +179,7 @@ export function ConfigField({
     renderRow: row,
     renderWideRow: wideRow,
     schema,
-    value,
+    value
   })
 }
 
@@ -190,7 +192,7 @@ function ListField({
   value: unknown
   onChange: (value: unknown) => void
   placeholder: string
-  disabled: boolean
+  disabled?: boolean
 }) {
   const normalizedValue = Array.isArray(value) ? value.join(', ') : String(value ?? '')
   const [draft, setDraft] = useState(normalizedValue)
@@ -203,6 +205,9 @@ function ListField({
   }, [normalizedValue])
 
   const commitDraft = () => {
+    if (disabled) {
+      return
+    }
     const parsed = parseListFieldDraft(draft)
     setDraft(parsed.join(', '))
     onChange(parsed)

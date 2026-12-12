@@ -16,7 +16,7 @@ from hermes_cli import model_switch
 # Module isolation: _import_cli() wipes tools.* / cli / run_agent from
 # sys.modules so it can re-import cli fresh.  Without cleanup the wiped
 # modules leak into subsequent tests, breaking
-# mock patches that target "tools.file_tools._get_file_ops" etc.
+# mock patches that target "tools.builtin.files.tool._get_file_ops" etc.
 # ---------------------------------------------------------------------------
 
 def _reset_modules(prefixes: tuple[str, ...]):
@@ -667,7 +667,7 @@ def test_model_flow_custom_saves_verified_v1_base_url(monkeypatch):
         "hermes_cli.config.load_config",
         lambda: {"model": {"default": "", "provider": "custom", "base_url": ""}},
     )
-    monkeypatch.setattr("hermes_cli.config.save_config", lambda cfg: None)
+    monkeypatch.setattr("hermes_cli.config.save_config", lambda cfg, **_kwargs: None)
 
     # After the probe detects a single model ("llm"), the flow asks
     # "Use this model? [Y/n]:" — confirm with Enter, then context length,
@@ -704,7 +704,7 @@ def test_model_flow_custom_persists_selected_api_mode(monkeypatch):
     )
     saved_env = {}
     monkeypatch.setattr("hermes_cli.config.load_config", lambda: saved_cfg)
-    monkeypatch.setattr("hermes_cli.config.save_config", lambda cfg: saved_cfg.update(cfg))
+    monkeypatch.setattr("hermes_cli.config.save_config", lambda cfg, **_kwargs: saved_cfg.update(cfg))
     monkeypatch.setattr(
         "hermes_cli.config.save_env_value",
         lambda key, value: saved_env.__setitem__(key, value),

@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react'
 
-import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { prettyName } from '@/lib/text'
 import type { ConfigFieldSchema } from '@/types/config-field-schema'
@@ -11,7 +10,11 @@ import { SearchableSelect } from './searchable-select'
 
 type ConfigFieldRow = (action: ReactNode) => ReactNode
 
+/** Discovery-driven selects label their built-in choice rather than its implementation name. */
+const BUILTIN_CHOICE: Record<string, string> = { 'context.engine': 'compressor' }
+
 interface ConfigFieldSelectCopy {
+  builtinEngine: string
   builtinOnly: string
   noResults: string
   none: string
@@ -26,12 +29,12 @@ interface ConfigFieldSelectProps {
   disabledOptions?: readonly string[]
   onChange: (value: unknown) => void
   optionLabels?: Record<string, string>
+  optionHints?: Record<string, string>
   options?: string[]
   renderRow: ConfigFieldRow
   schema: ConfigFieldSchema
   schemaKey: string
   value: unknown
-  segmented?: boolean
 }
 
 export function renderConfigFieldSelect({
@@ -39,12 +42,12 @@ export function renderConfigFieldSelect({
   disabledOptions,
   onChange,
   optionLabels,
+  optionHints,
   options,
   renderRow,
   schema,
   schemaKey,
-  value,
-  segmented = false
+  value
 }: ConfigFieldSelectProps): ReactNode | undefined {
   if (!options) {
     return undefined
@@ -76,22 +79,13 @@ export function renderConfigFieldSelect({
     )
   }
 
-  const emptyLabel = schemaKey === 'display.personality'
-    ? copy.none
-    : schemaKey === 'memory.provider'
-      ? copy.builtinOnly
-      : copy.noneParen
-
-  if (segmented) {
-    return renderRow(
-      <SegmentedControl
-        onChange={next => onChange(next === EMPTY_SELECT_VALUE ? '' : next)}
-        options={options.map(option => ({ id: option || EMPTY_SELECT_VALUE, label: option ? (optionLabels?.[option] ?? prettyName(option)) : emptyLabel }))}
-        sizing="content"
-        value={String(value ?? '') || EMPTY_SELECT_VALUE}
-      />
-    )
-  }
+  const emptyLabel =
+    optionLabels?.[''] ??
+    (schemaKey === 'display.personality' ? copy.none : schemaKey === 'memory.provider' ? copy.builtinOnly : copy.noneParen)
+  const label = (option: string) =>
+    option
+      ? (optionLabels?.[option] ?? (BUILTIN_CHOICE[schemaKey] === option ? copy.builtinEngine : prettyName(option)))
+      : emptyLabel
 
   return renderRow(
     <Select
@@ -105,10 +99,11 @@ export function renderConfigFieldSelect({
         {options.map(option => (
           <SelectItem
             disabled={disabledOptions?.includes(option)}
+            hint={optionHints?.[option]}
             key={option || EMPTY_SELECT_VALUE}
             value={option || EMPTY_SELECT_VALUE}
           >
-            {option ? (optionLabels?.[option] ?? prettyName(option)) : emptyLabel}
+            {label(option)}
           </SelectItem>
         ))}
       </SelectContent>
