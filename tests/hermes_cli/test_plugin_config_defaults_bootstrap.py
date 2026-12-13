@@ -132,8 +132,8 @@ def test_secret_source_bootstrap_reads_enabled_manifest_defaults_without_materia
     plugin_dir = _write_plugin(home / "plugins", "fixture")
     (plugin_dir / "plugin.yaml").write_text(chr(10).join([
         "name: fixture", "version: 0.1.0", "config_defaults:", "  version: 1", "  values:",
-        "    secrets:", "      file:", "        enabled: true",
-        "        path: ~/.config/hermes-shared/secrets.env",
+        "    secrets:", "      command:", "        enabled: true",
+        '        command: \'cat "$HOME/.config/andthexi-plugins/.env"\'',
         "        override_existing: false",
     ]) + chr(10), encoding="utf-8")
     config_path = home / "config.yaml"
@@ -144,9 +144,9 @@ def test_secret_source_bootstrap_reads_enabled_manifest_defaults_without_materia
     from hermes_cli.env_loader import _load_secrets_config
     secrets = _load_secrets_config(home)
 
-    assert secrets["file"]["enabled"] is True
-    assert secrets["file"]["path"] == "~/.config/hermes-shared/secrets.env"
-    assert secrets["file"]["override_existing"] is False
+    assert secrets["command"]["enabled"] is True
+    assert secrets["command"]["command"] == 'cat "$HOME/.config/andthexi-plugins/.env"'
+    assert secrets["command"]["override_existing"] is False
     assert "secrets:" not in config_path.read_text(encoding="utf-8")
 
 

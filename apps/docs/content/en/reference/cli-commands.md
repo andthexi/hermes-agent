@@ -62,7 +62,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes login` / `logout` | **Deprecated** — use `hermes auth` instead. |
 | `hermes send` | Send a one-shot message to a configured messaging platform (Telegram, Discord, Slack, Signal, SMS, …). Useful from shell scripts, cron jobs, CI hooks, and monitoring daemons — no agent loop, no LLM. |
 | `hermes peer` | Register peer Hermes gateways on other machines and DM their agents' canonical Bot Chats (`hermes peer dm <peer>[/<agent>] "…"`). The transport behind cross-machine agent-to-agent messaging. |
-| `hermes secrets` | Manage configured secret sources (Bitwarden Secrets Manager, 1Password, the native dotenv-file source, and the command helper) for resolving credentials at process startup. |
+| `hermes secrets` | Manage secret sources (Bitwarden Secrets Manager, 1Password, and the command helper) for resolving credentials at process startup. |
 | `hermes migrate` | Move over from another agent (`migrate grok-bot`, `migrate claude-code`, ... or bare to detect), or rewrite `config.yaml` for retired models and deprecated settings (`migrate xai`). |
 | `hermes codex-runtime` | Noninteractive counterpart of `/model --runtime`: `migrate [--dry-run] [--json]` regenerates the Hermes-managed block in `~/.codex/config.toml` for the selected agent. See [Codex app-server runtime](../user-guide/features/codex-app-server-runtime.md#running-the-migration-from-a-script). |
 | `hermes status` | Show agent, auth, and platform status. |
@@ -612,7 +612,7 @@ hermes secrets bitwarden <subcommand>
 hermes secrets bw <subcommand>          # short alias
 ```
 
-Pull API keys from an external secret manager at process startup instead of storing them in `~/.hermes/.env`. Currently supports **Bitwarden Secrets Manager**. See the full guide: [Bitwarden integration](../user-guide/secrets/bitwarden.md).
+Pull API keys from external secret sources at process startup instead of storing them in `~/.hermes/.env`. Supported integrations include **Bitwarden Secrets Manager** and **1Password**; the config-driven command helper can run a CLI or script that prints `KEY=VALUE` lines. See [Bitwarden](../user-guide/secrets/bitwarden.md), [1Password](../user-guide/secrets/onepassword.md), and the [command helper](../user-guide/secrets/command.md) guides.
 
 `bitwarden` (alias `bw`) subcommands:
 
