@@ -318,6 +318,50 @@ def cached_profile_config(
     return copy.deepcopy(hit) if want_deepcopy else hit
 
 
+def load_plugin_user_config(
+    target_path, path_key: str, user_sig, base_cache_sig, config: dict[str, Any], *,
+    ignored: bool, backup: bool, write_backup: bool, fail_closed: bool, managed: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], Any, bool]:
+    """Locked merged-loader phase: validate raw source, compose manifests, preserve read-only IO."""
+    from hermes_cli.config import (
+        _CONFIG_PARSE_FAILURES, _deep_merge, _normalize_root_model_keys, _raw_config_cache_hit,
+        _raw_config_cache_store, _usable_load_hit,
+    )
+    from hermes_cli.config_backend import probe_config_readable, read_config_doc
+    from hermes_cli.config_read_errors import section_mapping
+    from hermes_cli.moa_config import apply_user_moa_presets
+
+    raw = {} if ignored or user_sig is None else _raw_config_cache_hit(str(target_path), user_sig)
+    if user_sig is not None and raw is not None:
+        probe_config_readable(target_path)
+    if raw is None or (fail_closed and user_sig is not None):
+        loaded = read_config_doc(target_path)
+        if loaded is not None and not isinstance(loaded, dict):
+            raise TypeError(f"top-level YAML must be a mapping, got {type(loaded).__name__}")
+        raw = loaded or {}
+        if backup and user_sig is not None:
+            _raw_config_cache_store(str(target_path), user_sig, copy.deepcopy(raw))
+    user = copy.deepcopy(raw)
+    layers, signature = collect_profile_default_layers(target_path.parent, user, managed)
+    cache_sig = (*base_cache_sig, signature) if base_cache_sig is not None else None
+    if (hit := _usable_load_hit(path_key, cache_sig, fail_closed)) is not None:
+        return hit, user, cache_sig, True
+    if user_sig is not None:
+        _CONFIG_PARSE_FAILURES.pop(path_key, None)
+    plugin_user = compose_user_layer(_normalize_root_model_keys(user), layers)
+    if "agent" in plugin_user or "max_turns" in plugin_user:
+        agent_user = plugin_user["agent"] = section_mapping(plugin_user, "agent")
+        if "max_turns" in plugin_user and agent_user.get("max_turns") is None:
+            agent_user["max_turns"] = plugin_user["max_turns"]
+        plugin_user.pop("max_turns", None)
+    config = _deep_merge(config, plugin_user)
+    apply_user_moa_presets(config, user)
+    if user_sig is not None and write_backup:
+        from hermes_cli.config_backups import backup_config
+        backup_config(target_path, "good")
+    return config, user, cache_sig, False
+
+
 def _leaf_items(node: Mapping[str, Any], prefix: tuple[str, ...] = ()):
     for key, value in node.items():
         path = (*prefix, key)

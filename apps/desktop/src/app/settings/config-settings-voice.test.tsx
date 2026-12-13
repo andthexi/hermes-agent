@@ -6,8 +6,19 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
+import type { HermesConfigRecord } from '@/types/hermes'
 
+import type { ConfigDraftEdit } from './config-draft'
 import type { ConfigSettings as ConfigSettingsType } from './config-settings'
+import { ConfigSettingsField } from './config-settings-field'
+
+vi.mock('./live-voice-access', () => ({
+  LiveVoiceAccess: ({ onAuthChange, profile }: { onAuthChange: (key: string, value: string) => void; profile?: string }) => (
+    <button data-testid="live-auth-choice" onClick={() => onAuthChange('voice.gpt_live.auth', 'api_key')}>
+      {profile}
+    </button>
+  )
+}))
 
 // Settings > Voice provider pickers: the TTS options from the backend schema and the STT picker
 // built from the backend's Speech-to-Text rows. Kept apart from the autosave suite so their provider
@@ -80,6 +91,29 @@ function renderVoiceSettings() {
 }
 
 describe('ConfigSettings voice providers', () => {
+  it('keeps live-engine access on the owning field and marks only its auth choice explicit', async () => {
+    const updateConfig = vi.fn<(config: HermesConfigRecord, edit?: ConfigDraftEdit) => void>()
+    const config = { voice: { voice_chat_mode: 'auto', gpt_live: { auth: 'auto' } }, display: { skin: 'mono' } }
+    render(
+      <ConfigSettingsField
+        agentRows={{}} compactAgent={false} config={config}
+        elevenLabsVoiceLabels={{}} elevenLabsVoiceOptions={null}
+        entry={['voice.voice_chat_mode', { type: 'select', options: ['auto', 'gpt-live'] }]}
+        failedLoadLabel="failed" loadingLabel="loading" onCommandProvider={vi.fn()}
+        onOwnedKeys={vi.fn()} onSelectProvider={vi.fn().mockResolvedValue(undefined)}
+        rawConfig={{}} rawConfigStatus="ready" requestScope="coder" scopeProfile="coder"
+        setRawConfig={vi.fn()} updateConfig={updateConfig} voiceModeDescription="mode" writeScope="coder"
+      />
+    )
+    const choice = await screen.findByTestId('live-auth-choice')
+    expect(choice.textContent).toBe('coder')
+    fireEvent.click(choice)
+    expect(updateConfig).toHaveBeenCalledWith(
+      { ...config, voice: { ...config.voice, gpt_live: { auth: 'api_key' } } },
+      { paths: ['voice.gpt_live.auth'] }
+    )
+  })
+
   // Radix Select calls scrollIntoView / pointer-capture APIs jsdom lacks.
   beforeAll(() => {
     for (const [name, value] of [

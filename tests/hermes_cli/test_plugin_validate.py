@@ -86,8 +86,16 @@ def test_config_defaults_use_runtime_declaration_validator(tmp_path):
     report = validate_plugin_dir(_make_plugin(tmp_path, manifest=valid))
     assert ("config defaults", True, "declaration valid") in report.checks
 
-    invalid = dict(BASE_MANIFEST, name="invalid-defaults", config_defaults={
+    # Credential-shaped names are allowed by the fork policy; schema mismatches
+    # still use the runtime validator and must never echo the rejected value.
+    credential = dict(BASE_MANIFEST, name="credential-defaults", config_defaults={
         "version": 1, "values": {"model": {"api_key": "synthetic-secret-marker"}}, "merge": {},
+    })
+    report = validate_plugin_dir(_make_plugin(tmp_path, manifest=credential))
+    assert ("config defaults", True, "declaration valid") in report.checks
+
+    invalid = dict(BASE_MANIFEST, name="invalid-defaults", config_defaults={
+        "version": 1, "values": {"agent": {"max_turns": "synthetic-secret-marker"}}, "merge": {},
     })
     report = validate_plugin_dir(_make_plugin(tmp_path, manifest=invalid))
     failures = [detail for name, ok, detail in report.checks if name == "config defaults" and not ok]

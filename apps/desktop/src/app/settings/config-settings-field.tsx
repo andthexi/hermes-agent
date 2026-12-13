@@ -9,6 +9,7 @@ import { DelegationRouteRow } from './delegation-route-row'
 import { SubagentModelGate } from './delegation/subagent-model-gate'
 import { configFieldValue, enumOptionsFor, getNested, isExternalMemoryProvider, setConfigField, setNested } from './helpers'
 import { HostGatedConfigField } from './host-gated-config-field'
+import { LiveVoiceAccess } from './live-voice-access'
 import { MemoryConnect } from './memory/connect'
 import { ProviderConfigPanel } from './memory/provider-config-panel'
 import { PersonalityField } from './personality-field'
@@ -20,7 +21,8 @@ const VOICE_MODE_LABELS = {
   chained: 'Chained',
   'gpt-live': 'GPT-Live',
   'grok-live': 'Grok Voice',
-  'gemini-live': 'Gemini Live'
+  'gemini-live': 'Gemini Live',
+  'elevenlabs-live': 'ElevenLabs Realtime'
 }
 
 type AgentConfigRows = Record<string, readonly [string, string]>
@@ -213,6 +215,13 @@ export function ConfigSettingsField({
         schemaKey={key}
         value={valueFor(key, config, rawConfig, isPluginList)}
       />
+      {key === 'voice.voice_chat_mode' ? (
+        <LiveVoiceAccess
+          authFor={authKey => getNested(config, authKey)}
+          onAuthChange={(authKey, value) => updateConfig(setConfigField(config, authKey, value), { paths: [authKey] })}
+          profile={scopeProfile}
+        />
+      ) : null}
       {externalMemory
         ? <ProviderConfigPanel key={String(getNested(config, key))} profile={scopeProfile} provider={String(getNested(config, key))} />
         : null}

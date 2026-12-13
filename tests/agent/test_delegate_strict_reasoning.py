@@ -644,6 +644,8 @@ def test_classified_effort_rejection_is_terminal_for_strict_child():
 
     class RecoveryAgent(SimpleNamespace):
         def __getattr__(self, name):
+            if name == "_interrupt_requested":
+                return False
             return lambda *args, **kwargs: None
 
     agent = RecoveryAgent(

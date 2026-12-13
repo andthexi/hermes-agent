@@ -198,17 +198,16 @@ def load_cli_config() -> dict[str, Any]:
     """``load_config()`` (defaults, ~/.hermes/config.yaml, managed scope; ``--ignore-user-config``
     skips the file) with the CLI's own defaults, mirrored into env vars.
     """
-    from hermes_cli.config import load_config, read_raw_config_readonly
     from hermes_cli.config_backend import user_config_ignored
-    from hermes_cli.config_effective import load_user_config_effective
+    from hermes_cli.config_store import ConfigLayer, ConfigStore
     from hermes_cli import managed_scope
 
-    config = load_config()
-    user = load_user_config_effective()
+    store = ConfigStore.active()
+    config = store.read(ConfigLayer.MERGED)
+    user = store.read(ConfigLayer.EFFECTIVE)
     _apply_cli_defaults(config, user)
-    # Both loaders compose plugin defaults. Only a raw terminal section this run reads may
-    # overwrite TERMINAL_* values already set (TERMINAL_CWD follows its own bridge rule).
-    should_override = not user_config_ignored() and "terminal" in read_raw_config_readonly()
+    # Effective defaults do not authorize replacing launch-provided terminal values.
+    should_override = not user_config_ignored() and "terminal" in store.read(ConfigLayer.RAW)
     if not should_override:
         should_override = "terminal" in managed_scope.load_managed_config()
     _mirror_config_to_env(config, user, should_override)

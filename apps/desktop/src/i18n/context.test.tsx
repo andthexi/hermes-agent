@@ -5,13 +5,14 @@ import type { HermesApiRequest } from '@/global'
 import type { HermesConfigRecord } from '@/hermes'
 
 import { TRANSLATIONS } from './catalog'
-import { type I18nConfigClient, I18nProvider, useI18n } from './context'
+import { type I18nConfigClient, I18nProvider, useI18n, useI18nConfigStatus } from './context'
 import { registerAppLocale } from './registry'
 import { $requestedLocale } from './runtime'
 import type { Locale } from './types'
 
 function LanguageProbe({ target = 'zh' }: { target?: Locale }) {
-  const { isLoadingConfig, isSavingLocale, locale, saveError, setLocale, t } = useI18n()
+  const { isSavingLocale, locale, saveError, setLocale, t } = useI18n()
+  const { isLoadingConfig } = useI18nConfigStatus()
 
   return (
     <div>

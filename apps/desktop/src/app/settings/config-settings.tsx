@@ -86,6 +86,7 @@ import { settingsSubpages } from './subpages'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
 import { VoiceDesktopRows } from './voice-desktop-rows'
+import { useVoiceKindsCopy } from './voice-kinds-copy'
 
 export function ConfigSettings({
   activeSectionId,
@@ -441,6 +442,7 @@ function ConfigSettingsInner({
   const redesign = usePortalShell()
   const compactAgent = redesign && agentLayout
   const agentCopy = useAgentSettingsEditorCopy()
+  const voiceKinds = useVoiceKindsCopy()
   const agentRows = useAgentSettingsLayoutCopy().rows
   const requestScope = useSettingsRequestScope(scopeProfile)
   const editsActiveAgent = useSettingsEditsActiveAgent(scopeProfile)
