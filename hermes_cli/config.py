@@ -2089,6 +2089,42 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
         return expanded
 
 
+_SECURITY_COMMENT = """
+# ── Security ──────────────────────────────────────────────────────────
+# Secret redaction is ON by default — strings that look like API keys,
+# tokens, and passwords are masked in tool output, logs, and chat
+# responses before the model or user ever sees them. Set redact_secrets
+# to false to disable (e.g. when developing the redactor itself).
+#
+# security:
+#   redact_secrets: true
+"""
+
+_FALLBACK_COMMENT = """
+# ── Fallback Model ────────────────────────────────────────────────────
+# Automatic provider failover when primary is unavailable.
+# Uncomment and configure to enable. Triggers on rate limits (429),
+# overload (529), service errors (503), or connection failures.
+#
+# Supported providers:
+#   openrouter   (OPENROUTER_API_KEY)  — routes to any model
+#   openai-codex (OAuth — hermes auth) — OpenAI Codex
+#   nous         (OAuth — hermes auth) — Nous Portal
+#   zai          (ZAI_API_KEY)         — Z.AI / GLM
+#   kimi-coding  (KIMI_API_KEY)        — Kimi / Moonshot
+#   kimi-coding-cn (KIMI_CN_API_KEY)   — Kimi / Moonshot (China)
+#   minimax      (MINIMAX_API_KEY)     — MiniMax
+#   minimax-cn   (MINIMAX_CN_API_KEY)  — MiniMax (China)
+#   bedrock      (AWS IAM / boto3)     — AWS Bedrock (Converse API)
+#
+# For custom OpenAI-compatible endpoints, add base_url and key_env.
+#
+# fallback_model:
+#   provider: openrouter
+#   model: anthropic/claude-sonnet-4
+"""
+
+
 def _strip_managed_keys_for_save(config: dict[str, Any]) -> dict[str, Any]:
     """Drop every leaf the managed layer pins (bulk safety net; single-key ``config set``
     hard-rejects) and tell the user what was not saved."""
@@ -2101,6 +2137,90 @@ def _strip_managed_keys_for_save(config: dict[str, Any]) -> dict[str, Any]:
             f"Note: {len(_stripped)} managed setting(s) were not saved "
             f"(managed by your administrator): {', '.join(sorted(_stripped))}", file=sys.stderr)
     return config
+
+
+def _restore_unedited_plugin_defaults(
+    config: dict[str, Any], raw: dict[str, Any], explicit_paths: set[tuple[str, ...]], *,
+    home: Path, managed: dict[str, Any],
+) -> dict[str, Any]:
+    """Keep inherited manifest leaves out of saves unless their path was explicitly edited."""
+    if not isinstance(raw, dict):
+        return config
+    from hermes_cli.config_plugin_defaults import PluginDefaultsError
+    from hermes_cli.plugins_config_defaults import collect_config_default_layers
+
+    try:
+        normalized_raw = _normalize_root_model_keys(copy.deepcopy(raw))
+        layers, _signature = collect_config_default_layers(home, normalized_raw, managed)
+    except PluginDefaultsError:
+        return config
+
+    def walk(values: dict[str, Any], prefix: tuple[str, ...] = ()):
+        for key, value in values.items():
+            path = (*prefix, key)
+            if isinstance(value, dict):
+                yield from walk(value, path)
+            else:
+                yield path
+
+    for declaration in layers:
+        for path in walk(declaration.values):
+            if path in explicit_paths:
+                continue
+            dotted = ".".join(part.replace(".", "\\.") for part in path)
+            raw_block: tuple[int, Any] | None = None
+            for depth in range(1, len(path)):
+                ancestor = ".".join(part.replace(".", "\\.") for part in path[:depth])
+                ancestor_value = _get_nested(normalized_raw, ancestor)
+                if ancestor_value is not _MISSING and not isinstance(ancestor_value, dict):
+                    raw_block = (depth, ancestor_value)
+                    break
+            if raw_block is not None:
+                depth, ancestor_value = raw_block
+                ancestor_parts = path[:depth]
+                ancestor = ".".join(part.replace(".", "\\.") for part in ancestor_parts)
+                written_ancestor = _get_nested(config, ancestor)
+                if written_ancestor is _MISSING or not isinstance(written_ancestor, dict):
+                    continue
+                authored_below = any(intent[:depth] == ancestor_parts for intent in explicit_paths)
+                if authored_below:
+                    _unset_nested(config, dotted)
+                else:
+                    _set_nested(config, ancestor, copy.deepcopy(ancestor_value))
+                    if ancestor_parts == ("agent",) and "max_turns" in normalized_raw:
+                        config["max_turns"] = copy.deepcopy(normalized_raw["max_turns"])
+                continue
+
+            config_blocks_path = False
+            for depth in range(1, len(path) + 1):
+                written_path = ".".join(part.replace(".", "\\.") for part in path[:depth])
+                written_value = _get_nested(config, written_path)
+                if written_value is _MISSING:
+                    config_blocks_path = True
+                    break
+                if depth < len(path) and not isinstance(written_value, dict):
+                    config_blocks_path = True
+                    break
+            if config_blocks_path:
+                continue
+            source_value = _get_nested(normalized_raw, dotted)
+            if source_value is _MISSING:
+                _unset_nested(config, dotted)
+            else:
+                _set_nested(config, dotted, copy.deepcopy(source_value))
+    return config
+
+
+def _commented_sections_for_save(normalized: dict[str, Any]) -> Optional[str]:
+    """Commented-out example blocks for features that are off/unconfigured."""
+    parts = []
+    if (normalized.get("security") or {}).get("redact_secrets") is None:
+        parts.append(_SECURITY_COMMENT)
+    fb = normalized.get("fallback_model", {})
+    fb_entries = fb if isinstance(fb, list) else [fb]
+    if not any(isinstance(e, dict) and e.get("provider") and e.get("model") for e in fb_entries):
+        parts.append(_FALLBACK_COMMENT)
+    return "".join(parts) or None
 
 
 def save_config(
@@ -2128,9 +2248,8 @@ def save_config(
         config = rebase_for_save(config, _raw_for_paths, merge_existing)
         normalized = _canonicalize_config(config)
         canonical_raw = _canonicalize_config(_raw_for_paths) if _raw_for_paths else {}
-        from hermes_cli.config_save import restore_unedited_plugin_defaults
         if _worker_config_snapshot() is None:
-            normalized = restore_unedited_plugin_defaults(
+            normalized = _restore_unedited_plugin_defaults(
                 normalized, _raw_for_paths, set(preserve_keys or ()), home=get_hermes_home(),
                 managed=managed_scope.load_managed_config() or {},
             )
@@ -2150,9 +2269,8 @@ def save_config(
         note_first_stamp(config_path.parent, _raw_for_paths, normalized)
         from hermes_cli.config_backups import backup_before_shrink
         backup_before_shrink(config_path, canonical_raw, normalized)
-        from hermes_cli.config_save import commented_sections_for_save
         normalized = EmptyConfigRead.carry(source_config, normalized)
-        atomic_config_replace(config_path, normalized, extra_content_on_create=commented_sections_for_save(normalized))
+        atomic_config_replace(config_path, normalized, extra_content_on_create=_commented_sections_for_save(normalized))
         _mark_empty_read_saved(source_config)
         _secure_file(config_path)
         _RAW_CONFIG_CACHE.pop(str(config_path), None)

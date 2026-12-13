@@ -151,12 +151,6 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                             "Background THIS child needs: file paths, error messages, constraints. Each child "
                             "sees only its own context — repeat shared background in every task that needs it.",
                         ),
-                        "max_iterations": _p(
-                            "integer",
-                            "Maximum iterations for this child; positive integer. Omitted uses "
-                            "delegation.max_iterations.",
-                            minimum=1,
-                        ),
                         "output_schema": _p(
                             "object",
                             "JSON Schema this child's final answer must validate against (told to the "
@@ -172,33 +166,6 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                             "files do NOT belong here — put paths in 'context' instead.",
                             items={"type": "string"},
                             maxItems=_MAX_TASK_IMAGES,
-                        ),
-                        "profile": _p("string", "Run this task using the selected Hermes profile's saved route and credentials."),
-                        "model": _p("string", "Exact model ID or configured alias for this task; pins routing and disables model fallback."),
-                        "provider": _p("string", "Provider identity for this task; uses the selected baseline profile's saved default model if model is omitted."),
-                        "reasoning_effort": _p(
-                            "string",
-                            "Exact Hermes reasoning level for this task, including none; unsupported explicit values refuse the task.",
-                            enum=["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
-                        ),
-                        "system_prompt": _p(
-                            "string",
-                            "Additional or replacement child persona instructions; semantics are applied by the child launch policy.",
-                        ),
-                        "system_prompt_mode": _p(
-                            "string",
-                            "Persona mode: replace or append; valid only when system_prompt is supplied.",
-                            enum=["replace", "append"],
-                        ),
-                        "tools": _p(
-                            "array",
-                            "Exact child tool-name selection; omitted inherits the existing child grant, [] grants none.",
-                            items={"type": "string"},
-                        ),
-                        "skills": _p(
-                            "array",
-                            "Skill identifiers to preload from the child profile.",
-                            items={"type": "string"},
                         ),
                         "group": _p(
                             "string",

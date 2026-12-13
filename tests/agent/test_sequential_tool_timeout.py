@@ -145,7 +145,7 @@ def test_sequential_tool_timeout_emits_result_and_continues(tmp_path, monkeypatc
         with (
             patch("tools.calls.handle_function_call", side_effect=_dispatch),
             patch(
-                "agent.tool_executor.execution._emit_terminal_post_tool_call",
+                "agent.tool_executor._emit_terminal_post_tool_call",
                 side_effect=_capture_terminal_event,
             ),
         ):
@@ -268,7 +268,7 @@ def test_sequential_tool_interrupt_hides_lifecycle_cancel_detail(tmp_path, monke
         with (
             patch("tools.calls.handle_function_call", side_effect=_dispatch),
             patch(
-                "agent.tool_executor.execution._emit_terminal_post_tool_call",
+                "agent.tool_executor._emit_terminal_post_tool_call",
                 side_effect=lambda *_args, **kwargs: terminal_events.append(kwargs),
             ),
         ):
@@ -329,7 +329,7 @@ def test_sequential_timeout_does_not_cut_clarify_human_wait(
     with (
         patch("tools.calls.handle_function_call", side_effect=_dispatch),
         patch(
-            "agent.tool_executor.execution._emit_terminal_post_tool_call",
+            "agent.tool_executor._emit_terminal_post_tool_call",
             side_effect=_capture_terminal_event,
         ),
     ):

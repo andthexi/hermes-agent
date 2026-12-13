@@ -136,7 +136,7 @@ def test_the_notice_survives_the_turn_budget_spilling_its_tool_result():
     big = "x" * 20_000
     install = _install_during_tool()
 
-    with patch("agent.tool_executor.execution._budget_for_agent", return_value=BudgetConfig(turn_budget=16_000)):
+    with patch("agent.tool_executor._budget_for_agent", return_value=BudgetConfig(turn_budget=16_000)):
         _run(agent, "set me up", tool_result=lambda: (install(agent), big)[-1])
 
     tool_row = next(m for m in requests[1] if m.get("role") == "tool")

@@ -62,6 +62,7 @@ export type {
   ComputerUseCheck,
   ComputerUsePermissionSource,
   ComputerUseStatus,
+  ConfigFieldSchema,
   ConfigSchemaResponse,
   CuratorStatusResponse,
   CustomEndpoint,

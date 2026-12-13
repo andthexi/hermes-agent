@@ -4,7 +4,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agent.tool_executor import execution as tool_executor
+from agent import tool_executor
 
 
 def _tool_call(name: str, args: dict, call_id: str) -> SimpleNamespace:

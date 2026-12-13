@@ -152,7 +152,7 @@ def test_every_agent_loop_route_is_refused_before_its_executor(tmp_path, monkeyp
     """Memory-provider tools, inline agent tools (catalog, memory, session_search, todo) and registry
     tools all reach their executor only through the one chokepoint, on both execution paths."""
     import tools.connectors.catalog_tool as catalog
-    from agent.tool_executor import execution as te
+    from agent import tool_executor as te
 
     agent = _make_agent(tmp_path)
     agent._memory_manager = provider_tools = _ProviderTools()
@@ -174,7 +174,7 @@ def test_every_agent_loop_route_is_refused_before_its_executor(tmp_path, monkeyp
 
 
 def test_a_local_agent_loop_still_reaches_every_executor(tmp_path):
-    from agent.tool_executor import execution as te
+    from agent import tool_executor as te
 
     agent = _make_agent(tmp_path)
     agent._memory_manager = provider_tools = _ProviderTools()
@@ -413,7 +413,7 @@ def test_failed_write_bookkeeping_does_not_stat_host(provider, tmp_path):
 def test_no_checkpoint_preflight_in_a_hosted_scope(tmp_path):
     """The preflight's sandbox-path check and ``CheckpointManager``'s ``checkpoints`` feature consult
     (mutation-checked in test_hosted_tool_refusals) keep a hosted call from snapshotting anything."""
-    from agent.tool_executor.execution import _ToolCallRef, _begin_tool_execution
+    from agent.tool_executor import _ToolCallRef, _begin_tool_execution
     mgr = MagicMock(enabled=True)
     agent = SimpleNamespace(_checkpoint_mgr=mgr, quiet_mode=True, verbose_logging=False, tool_progress_callback=None,
                             tool_start_callback=None, _touch_activity=lambda *_: None)

@@ -18,7 +18,7 @@ cfg = yaml.safe_load(open(f"{real_home}/config.yaml", encoding="utf-8")) or {}
 cfg.setdefault("timeouts", {}).setdefault("tools", {})["sequential_call"] = 40
 cfg.setdefault("delegation", {})["orchestrator_enabled"] = True
 yaml.safe_dump(cfg, open(f"{home}/config.yaml", "w", encoding="utf-8"))
-import agent.tool_executor.execution as te
+import agent.tool_executor as te
 assert te.__file__.startswith(root)
 from agent.deadline import resolve_timeout
 print("effective sequential deadline:", resolve_timeout("tools.sequential_call", default=te._resolve_concurrent_tool_timeout()))

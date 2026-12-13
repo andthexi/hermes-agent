@@ -7,8 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import type * as Hermes from '@/hermes'
 import { $shellChoice } from '@/store/shell-variant'
-import type { ConfigFieldSchema } from '@/types/config-field-schema'
-import type { HermesConfigRecord } from '@/types/hermes'
+import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
 import { CONFIG_SUBPAGES } from './config-subpages'
 

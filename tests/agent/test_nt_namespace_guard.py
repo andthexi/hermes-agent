@@ -61,8 +61,7 @@ class TestNtNamespaceGuard(unittest.TestCase):
         join would hide the prefix."""
         from pathlib import Path
 
-        from agent import acp_client, context_references
-        from agent.tool_executor.execution import _ensure_file_checkpoint
+        from agent import acp_client, context_references, tool_executor
         from tools.builtin.files.tool import patch_tool, read_file_tool, search_tool, write_file_tool
 
         bad = "\\??\\UNC\\attacker.example\\share\\x"
@@ -94,7 +93,7 @@ class TestNtNamespaceGuard(unittest.TestCase):
                 search_tool("x", path=bad),
             ]
             checkpoint_agent = SimpleNamespace(_checkpoint_mgr=MagicMock(enabled=True))
-            _ensure_file_checkpoint(checkpoint_agent, "write_file", {"path": bad}, "default")
+            tool_executor._ensure_file_checkpoint(checkpoint_agent, "write_file", {"path": bad}, "default")
             checkpoint_agent._checkpoint_mgr.ensure_checkpoint.assert_not_called()
             for fs_handler in (acp_client._fs_read_text_file, acp_client._fs_write_text_file):
                 with self.assertRaisesRegex(PermissionError, "NT/device namespace"):

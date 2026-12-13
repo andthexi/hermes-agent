@@ -1,17 +1,20 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Textarea } from '@/components/ui/textarea'
 import { useI18n } from '@/i18n'
 import { prettyName } from '@/lib/text'
-import type { ConfigFieldSchema } from '@/types/config-field-schema'
+import { cn } from '@/lib/utils'
+import type { ConfigFieldSchema } from '@/types/hermes'
 
-import { renderConfigFieldSelect } from './config-field-select'
-import { renderConfigFieldValue } from './config-field-value'
-import { CONTROL_TEXT, FIELD_DESCRIPTIONS, FIELD_LABELS } from './constants'
+import { ComboboxInput } from './combobox-input'
+import { CONTROL_TEXT, EMPTY_SELECT_VALUE, FIELD_DESCRIPTIONS, FIELD_LABELS, FREE_INPUT_KEYS } from './constants'
 import { FallbackModelsField } from './fallback-models-field'
 import { fieldCopyForSchemaKey } from './field-copy'
 import { fieldDisplayValue, schemaSelectOptions } from './helpers'
 import { ListRow, ToggleRow } from './primitives'
+import { SearchableSelect } from './searchable-select'
 
 export interface ConfigFieldProps {
   schemaKey: string
@@ -148,39 +151,115 @@ export function ConfigField({
 
   const selectOptions = enumOptions ?? schemaSelectOptions(schemaKey, schema, value)
 
-  const selectField = renderConfigFieldSelect({
-    copy: c,
-    disabledOptions,
-    onChange,
-    optionHints,
-    optionLabels,
-    options: selectOptions,
-    renderRow: row,
-    schema,
-    schemaKey,
-    value
-  })
-
-  if (selectField !== undefined) {
-    return selectField
+  // Large closed-world lists (e.g. ~590 IANA timezones) get a searchable
+  // Popover + cmdk combobox instead of a closed Select dropdown.  The schema
+  // opt-in via `searchable: true` keeps this deterministic — no field
+  // accidentally triggers based on dynamic option count.
+  if (selectOptions && schema.searchable) {
+    return row(
+      <SearchableSelect
+        clearLabel={schema.clearable ? c.systemDefault : undefined}
+        emptyMessage={c.noResults}
+        onChange={next => onChange(next)}
+        options={selectOptions.filter(o => o !== '')}
+        placeholder={c.searchPlaceholder}
+        value={String(value ?? '')}
+      />
+    )
   }
 
-  return renderConfigFieldValue({
-    listField: (
-      <ListField
-        disabled={disabled}
+  // Voice/model name fields are open-world (custom voice IDs, cloned voices,
+  // brand-new model names) — render a free-input combobox where the known
+  // options are dropdown suggestions instead of a closed Select gate. The old
+  // native <datalist> filtered by the current value, so a field already set
+  // to a valid option showed only that single suggestion.
+  if (selectOptions && FREE_INPUT_KEYS.has(schemaKey)) {
+    return row(
+      <ComboboxInput
+        className={CONTROL_TEXT}
         onChange={onChange}
-        placeholder={placeholder ?? c.commaSeparated}
+        optionLabels={optionLabels}
+        options={selectOptions.filter(o => o !== '')}
+        placeholder={c.notSet}
+        value={String(value ?? '')}
+      />
+    )
+  }
+
+  if (selectOptions) {
+    return row(
+      <EnumControl
+        disabledOptions={disabledOptions}
+        onChange={onChange}
+        optionHints={optionHints}
+        optionLabels={optionLabels}
+        options={selectOptions}
+        schemaKey={schemaKey}
         value={value}
       />
-    ),
-    notSetLabel: c.notSet,
-    onChange,
-    renderRow: row,
-    renderWideRow: wideRow,
-    schema,
-    value
-  })
+    )
+  }
+
+  if (schema.type === 'number') {
+    return row(
+      <Input
+        className={CONTROL_TEXT}
+        onChange={e => {
+          const raw = e.target.value
+          const n = raw === '' ? 0 : Number(raw)
+
+          if (!Number.isNaN(n)) {
+            onChange(n)
+          }
+        }}
+        placeholder={c.notSet}
+        type="number"
+        value={value === undefined || value === null ? '' : String(value)}
+      />
+    )
+  }
+
+  if (schema.type === 'list') {
+    return row(<ListField disabled={disabled} onChange={onChange} placeholder={placeholder ?? c.commaSeparated} value={value} />)
+  }
+
+  if (typeof value === 'object' && value !== null) {
+    return wideRow(
+      <Textarea
+        className={cn('min-h-28 resize-y bg-background font-mono', CONTROL_TEXT)}
+        onChange={e => {
+          try {
+            onChange(JSON.parse(e.target.value))
+          } catch {
+            /* keep last valid */
+          }
+        }}
+        placeholder={c.notSet}
+        spellCheck={false}
+        value={JSON.stringify(value, null, 2)}
+      />
+    )
+  }
+
+  const isLong = schema.type === 'text' || String(value ?? '').length > 100
+
+  return isLong
+    ? wideRow(
+        <Textarea
+          className={cn('min-h-24 resize-y bg-background', CONTROL_TEXT)}
+          onChange={e => onChange(e.target.value)}
+          placeholder={c.notSet}
+          value={String(value ?? '')}
+        />
+      )
+    : row(
+        <Input
+          className={CONTROL_TEXT}
+          onChange={e => onChange(e.target.value)}
+          placeholder={c.notSet}
+          value={String(value ?? '')}
+        />
+      )
 }
 
 function ListField({
@@ -233,5 +312,62 @@ function ListField({
       placeholder={placeholder}
       value={draft}
     />
+  )
+}
+
+/** The value a discovery-driven select uses for its built-in choice, labelled as such rather than by name. */
+const BUILTIN_CHOICE: Record<string, string> = { 'context.engine': 'compressor' }
+
+interface EnumControlProps {
+  schemaKey: string
+  value: unknown
+  options: string[]
+  disabledOptions?: readonly string[]
+  optionLabels?: Record<string, string>
+  optionHints?: Record<string, string>
+  onChange: (value: unknown) => void
+}
+
+function EnumControl({
+  schemaKey,
+  value,
+  options,
+  disabledOptions,
+  optionLabels,
+  optionHints,
+  onChange
+}: EnumControlProps) {
+  const { t } = useI18n()
+  const c = t.settings.config
+  const selected = String(value ?? '') || EMPTY_SELECT_VALUE
+  const change = (next: string) => onChange(next === EMPTY_SELECT_VALUE ? '' : next)
+
+  const emptyLabel = () =>
+    optionLabels?.[''] ??
+    (schemaKey === 'display.personality' ? c.none : schemaKey === 'memory.provider' ? c.builtinOnly : c.noneParen)
+
+  const label = (option: string) =>
+    option
+      ? (optionLabels?.[option] ?? (BUILTIN_CHOICE[schemaKey] === option ? c.builtinEngine : prettyName(option)))
+      : emptyLabel()
+
+  return (
+    <Select onValueChange={change} value={selected}>
+      <SelectTrigger className={CONTROL_TEXT}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map(option => (
+          <SelectItem
+            disabled={disabledOptions?.includes(option)}
+            hint={optionHints?.[option]}
+            key={option || EMPTY_SELECT_VALUE}
+            value={option || EMPTY_SELECT_VALUE}
+          >
+            {label(option)}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   )
 }

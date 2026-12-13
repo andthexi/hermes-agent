@@ -36,13 +36,13 @@ import {
   importSummary,
   parseImportSessions,
 } from "@/lib/session-import";
-import type { StatusResponse } from "@/lib/api";
 import type {
   SessionInfo,
   SessionMessage,
   SessionSearchResult,
   SessionStoreStats,
-} from "@/lib/api-sessions";
+  StatusResponse,
+} from "@/lib/api";
 import { timeAgo } from "@/lib/utils";
 import { Markdown } from "@/components/Markdown";
 import {

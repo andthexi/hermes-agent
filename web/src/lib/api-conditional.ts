@@ -16,20 +16,6 @@
 /** Sentinel a conditional fetch resolves with when the server answered 304. */
 export const HTTP_NOT_MODIFIED = Symbol("HTTP 304 Not Modified");
 
-/** Per-call overrides for ordinary {@link fetchJSON} calls. */
-export interface FetchJSONBaseOptions {
-  /** When true, a 401 response is surfaced as a normal thrown error rather
-   *  than triggering the loopback stale-token page reload (e.g. /api/auth/me). */
-  allowUnauthorized?: boolean;
-  /** Receives the response's ETag header on every 2xx. */
-  onEtag?: (etag: string | null) => void;
-}
-
-/** Per-call overrides for {@link fetchJSON}, including conditional GET. */
-export interface FetchJSONOptions extends FetchJSONBaseOptions {
-  ifNoneMatch?: string; // Sent as If-None-Match; on 304 fetchJSON resolves with HTTP_NOT_MODIFIED.
-}
-
 /** The slice of `fetchJSON` this module needs, structurally. */
 export type ConditionalFetcher = <T>(
   url: string,
@@ -38,12 +24,6 @@ export type ConditionalFetcher = <T>(
     onEtag: (etag: string | null) => void;
   },
 ) => Promise<T | typeof HTTP_NOT_MODIFIED>;
-
-export type ConditionalJsonFetcher = <T>(url: string, init: RequestInit | undefined, options: FetchJSONOptions) => Promise<T | typeof HTTP_NOT_MODIFIED>;
-
-export function createConditionalJsonGet(fetchJSON: ConditionalJsonFetcher): ConditionalGet {
-  return createConditionalGet(<T>(url: string, options: { ifNoneMatch?: string; onEtag: (etag: string | null) => void }) => fetchJSON<T>(url, undefined, options));
-}
 
 export interface ConditionalGet {
   /** GET `url`, revalidating with the stored ETag when there is one. */

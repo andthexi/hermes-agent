@@ -1,91 +1,69 @@
-import { useStore } from '@nanostores/react'
-import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { ChangeEvent, ReactNode } from 'react'
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { type SetURLSearchParams, useSearchParams } from 'react-router'
-
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { SegmentedControl } from '@/components/ui/segmented-control'
-import { getElevenLabsVoices, getHermesConfigRecord, getHermesConfigSchema } from '@/hermes'
-import { useI18n } from '@/i18n'
-import { triggerHaptic } from '@/lib/haptics'
-import { isSubmitEnter } from '@/lib/ime'
-import { asText } from '@/lib/text'
-import { confirm } from '@/store/confirm'
-import { $activeConnectionId } from '@/store/connections'
-import {
-  $dataUrlReadMaxMb,
-  clampDataUrlReadMaxMb,
-  DATA_URL_READ_DEFAULT_MAX_MB,
-  DATA_URL_READ_MAX_MAX_MB,
-  DATA_URL_READ_MIN_MAX_MB,
-  refreshDataUrlReadMaxMb,
-  setDataUrlReadMaxMb
-} from '@/store/data-url-read-max'
-import { recordSettingsSaved } from '@/store/desktop-metrics'
-import { $disableF12, setDisableF12 } from '@/store/disable-f12'
-import { $alwaysExternalLinks, setAlwaysExternalLinks } from '@/store/external-links'
-import { $keepAwakeMode, type KeepAwakeMode, setKeepAwakeMode } from '@/store/keep-awake'
-import { refreshMemoryStatus } from '@/store/memory-status'
-import { notify, notifyError } from '@/store/notifications'
-import { normalizeProfileKey } from '@/store/profile'
-import { repoDiscoveryPolicyFromConfig, repoDiscoveryPolicySignature, scanAndRecordRepos } from '@/store/projects'
-import { $settingsRequestProfile } from '@/store/settings-scope'
-import { usePortalShell } from '@/store/shell-variant'
-import type { ConfigFieldSchema } from '@/types/config-field-schema'
-import type { HermesConfigRecord } from '@/types/hermes'
-
-import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
-import { useAgentSettingsLayoutCopy } from '../agent-settings/settings-layout-copy'
-import { hermesConfigCacheWriter, hermesConfigKey, useHermesConfigRecord } from '../hooks/use-config-record'
-import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
-import { PanelEmpty } from '../overlays/panel'
-
-import { advancedSearchEntries as advancedSearchEntriesForPage } from './advanced-search'
-import { type ConfigDraftEdit, type ConfigSettingsDraft, ConfigSettingsDraftContext, newConfigDraft, recordDraftEdit, saveDraftSnapshot, withOwnedFrom } from './config-draft'
-import { ConfigFieldsPresentation } from './config-fields-presentation'
-import { ownedConfigWrites } from './config-owned-writes'
-import { ConfigSettingsField } from './config-settings-field'
-import { configSubpageForField } from './config-subpages'
-import { ConfigTransferGroup } from './config-transfer'
-import { DELEGATION_ROUTE_COMPANION_KEY } from './delegation-route-row'
-import { DelegationRoutingSlot } from './delegation/routing-section'
-import {
-  clearsEnabledToolsets,
-  configFieldValue,
-  explicitConfigPatch,
-  getNested,
-  mergeConfigPatch,
-  sectionFieldEntries,
-  setConfigField,
-  voiceFieldVisible
-} from './helpers'
-import { MemoryLayersSlot } from './memory/memory-layers'
-import { ModelSettings, ModelSettingsSkeleton } from './model-settings'
-import {
-  AdvancedGlobalLinks,
-  fallbackBadgeForProfile,
-  FallbackModelsSection,
-  type ModelSettingsSubpage
-} from './model-settings-unified'
-import { OnboardingSettings } from './onboarding-settings'
-import { PortalSafetySettings } from './portal-safety-fields'
-import { ListRow, SettingsContent, SettingsSkeleton, ToggleRow } from './primitives'
-import { SettingsProfileScope, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
-import { QuickEntrySettings } from './quick-entry-settings'
-import { SettingsCard, SettingsOverview } from './settings-card'
-import { NATIVE_CONTROL_OFFERED, SETTING_IDS, settingElementId } from './settings-manifest'
-import { useSettingsEditsActiveAgent } from './settings-owner-request'
-import { SettingsPageSearchField, SettingsPageSearchResults, useSettingsPageSearch } from './settings-page-search'
-import { useSettingsPagesCopy } from './settings-pages-copy'
-import type { SettingsSearchEntry } from './settings-search'
-import { SettingsSubviewTabs } from './settings-subview-tabs'
-import { SharedMetricsSettings } from './shared-metrics-settings'
-import { settingsSubpages } from './subpages'
-import { useDeepLinkHighlight } from './use-deep-link-highlight'
-import { useSettingDeepLink } from './use-setting-deep-link'
-import { VoiceDesktopRows } from './voice-desktop-rows'
+import { useStore } from "@nanostores/react"
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query"
+import { type ChangeEvent, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react"
+import { type SetURLSearchParams, useSearchParams } from "react-router"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { SegmentedControl } from "@/components/ui/segmented-control"
+import { getElevenLabsVoices, getHermesConfigRecord, getHermesConfigSchema, type ProfileScope, type SelectToolsetProviderResponse } from "@/hermes"
+import { useI18n } from "@/i18n"
+import { triggerHaptic } from "@/lib/haptics"
+import { isSubmitEnter } from "@/lib/ime"
+import { asText } from "@/lib/text"
+import { confirm } from "@/store/confirm"
+import { $activeConnectionId } from "@/store/connections"
+import { $dataUrlReadMaxMb, clampDataUrlReadMaxMb, DATA_URL_READ_DEFAULT_MAX_MB, DATA_URL_READ_MAX_MAX_MB, DATA_URL_READ_MIN_MAX_MB, refreshDataUrlReadMaxMb, setDataUrlReadMaxMb } from "@/store/data-url-read-max"
+import { recordSettingsSaved } from "@/store/desktop-metrics"
+import { $disableF12, setDisableF12 } from "@/store/disable-f12"
+import { $alwaysExternalLinks, setAlwaysExternalLinks } from "@/store/external-links"
+import { $keepAwakeMode, type KeepAwakeMode, setKeepAwakeMode } from "@/store/keep-awake"
+import { refreshMemoryStatus } from "@/store/memory-status"
+import { notify, notifyError } from "@/store/notifications"
+import { normalizeProfileKey } from "@/store/profile"
+import { repoDiscoveryPolicyFromConfig, repoDiscoveryPolicySignature, scanAndRecordRepos } from "@/store/projects"
+import { $settingsRequestProfile } from "@/store/settings-scope"
+import { usePortalShell } from "@/store/shell-variant"
+import type { ConfigFieldSchema, HermesConfigRecord } from "@/types/hermes"
+import { useAgentSettingsEditorCopy } from "../agent-settings/settings-copy"
+import { useAgentSettingsLayoutCopy } from "../agent-settings/settings-layout-copy"
+import { hermesConfigCacheWriter, hermesConfigKey, useHermesConfigRecord } from "../hooks/use-config-record"
+import { useOnProfileSwitch } from "../hooks/use-on-profile-switch"
+import { PanelEmpty } from "../overlays/panel"
+import { advancedSearchEntries as advancedSearchEntriesForPage } from "./advanced-search"
+import { type ConfigDraftEdit, type ConfigSettingsDraft, ConfigSettingsDraftContext, newConfigDraft, recordDraftEdit, saveDraftSnapshot, withOwnedFrom } from "./config-draft"
+import { ownedConfigWrites } from "./config-owned-writes"
+import { configSubpageForField } from "./config-subpages"
+import { ConfigTransferGroup } from "./config-transfer"
+import { DELEGATION_ROUTE_COMPANION_KEY, DelegationRouteRow } from "./delegation-route-row"
+import { DelegationRoutingSlot } from "./delegation/routing-section"
+import { clearsEnabledToolsets, configFieldValue, explicitConfigPatch, getNested, mergeConfigPatch, sectionFieldEntries, setConfigField, voiceFieldVisible, enumOptionsFor, isExternalMemoryProvider, setNested } from "./helpers"
+import { MemoryLayersSlot } from "./memory/memory-layers"
+import { ModelSettings, ModelSettingsSkeleton } from "./model-settings"
+import { AdvancedGlobalLinks, fallbackBadgeForProfile, FallbackModelsSection, type ModelSettingsSubpage } from "./model-settings-unified"
+import { OnboardingSettings } from "./onboarding-settings"
+import { PortalSafetySettings } from "./portal-safety-fields"
+import { ListRow, SettingsContent, SettingsSkeleton, ToggleRow, EmptyState } from "./primitives"
+import { SettingsProfileScope, useSettingsOwner, useSettingsRequestScope } from "./profile-scope"
+import { QuickEntrySettings } from "./quick-entry-settings"
+import { SettingsCard, SettingsOverview } from "./settings-card"
+import { NATIVE_CONTROL_OFFERED, SETTING_IDS, settingElementId } from "./settings-manifest"
+import { useSettingsEditsActiveAgent } from "./settings-owner-request"
+import { SettingsPageSearchField, SettingsPageSearchResults, useSettingsPageSearch } from "./settings-page-search"
+import { useSettingsPagesCopy } from "./settings-pages-copy"
+import type { SettingsSearchEntry } from "./settings-search"
+import { SettingsSubviewTabs } from "./settings-subview-tabs"
+import { SharedMetricsSettings } from "./shared-metrics-settings"
+import { settingsSubpages } from "./subpages"
+import { useDeepLinkHighlight } from "./use-deep-link-highlight"
+import { useSettingDeepLink } from "./use-setting-deep-link"
+import { VoiceDesktopRows } from "./voice-desktop-rows"
+import { SubagentModelGate } from "./delegation/subagent-model-gate"
+import { HostGatedConfigField } from "./host-gated-config-field"
+import { MemoryConnect } from "./memory/connect"
+import { ProviderConfigPanel } from "./memory/provider-config-panel"
+import { PersonalityField } from "./personality-field"
+import { SttProviderField } from "./stt-provider-field"
+import { AgentConfigFields } from "./agent-config-fields"
 
 export function ConfigSettings({
   activeSectionId,
@@ -1201,4 +1179,253 @@ function AttachmentSizeSetting() {
       title={c.attachmentSizeTitle}
     />
   )
+}
+
+// Brand names stay identical on every voice-mode surface.
+const VOICE_MODE_LABELS = {
+  auto: 'Auto',
+  chained: 'Chained',
+  'gpt-live': 'GPT-Live',
+  'grok-live': 'Grok Voice',
+  'gemini-live': 'Gemini Live'
+}
+
+type AgentConfigRows = Record<string, readonly [string, string]>
+type ConfigFieldEntry = [string, ConfigFieldSchema]
+type RawConfigStatus = 'error' | 'loading' | 'ready'
+
+interface ConfigSettingsFieldProps {
+  entry: ConfigFieldEntry
+  config: HermesConfigRecord
+  compactAgent: boolean
+  voiceModeDescription: string
+  agentRows: AgentConfigRows
+  scopeProfile: string | undefined
+  requestScope: ProfileScope | undefined
+  writeScope: ProfileScope | undefined
+  rawConfigStatus: RawConfigStatus
+  rawConfig: HermesConfigRecord | null
+  elevenLabsVoiceOptions: string[] | null
+  elevenLabsVoiceLabels: Record<string, string>
+  loadingLabel: string
+  failedLoadLabel: string
+  setRawConfig: Dispatch<SetStateAction<HermesConfigRecord | null>>
+  updateConfig: (next: HermesConfigRecord, edit?: ConfigDraftEdit) => void
+  onCommandProvider: (value: string) => void
+  onOwnedKeys: (keys: readonly string[]) => void
+  onSelectProvider: (value: string, write: () => Promise<SelectToolsetProviderResponse>) => Promise<unknown>
+}
+
+function descriptionOverride(
+  key: string, compactAgent: boolean, voiceModeDescription: string, agentRows: AgentConfigRows,
+): string | undefined {
+  if (!compactAgent) {
+    return undefined
+  }
+
+  if (key === 'voice.voice_chat_mode') {
+    return voiceModeDescription
+  }
+
+  return agentRows[key]?.[1]
+}
+
+function optionsFor(
+  key: string, config: HermesConfigRecord, voiceOptions: string[] | null, schema: ConfigFieldSchema,
+): string[] | undefined {
+  const value = getNested(config, key)
+
+  if (key === 'tts.elevenlabs.voice_id') {
+    return enumOptionsFor(key, value, config, voiceOptions ?? undefined)
+  }
+
+  return enumOptionsFor(key, value, config, undefined, schema.options)
+}
+
+function labelsFor(
+  key: string, voiceLabels: Record<string, string>,
+): Record<string, string> | undefined {
+  if (key === 'tts.elevenlabs.voice_id') {
+    return voiceLabels
+  }
+
+  if (key === 'voice.voice_chat_mode') {
+    return VOICE_MODE_LABELS
+  }
+
+  return undefined
+}
+
+function placeholderFor(
+  isPluginList: boolean, status: RawConfigStatus, loadingLabel: string, failedLoadLabel: string,
+): string | undefined {
+  if (!isPluginList || status === 'ready') {
+    return undefined
+  }
+
+  return status === 'loading' ? loadingLabel : failedLoadLabel
+}
+
+function valueFor(
+  key: string, config: HermesConfigRecord, rawConfig: HermesConfigRecord | null, isPluginList: boolean,
+): unknown {
+  if (isPluginList) {
+    return rawConfig ? getNested(rawConfig, key) : undefined
+  }
+
+  return configFieldValue(config, key)
+}
+
+function ConfigSettingsField({
+  entry,
+  config,
+  compactAgent,
+  voiceModeDescription,
+  agentRows,
+  scopeProfile,
+  requestScope,
+  writeScope,
+  rawConfigStatus,
+  rawConfig,
+  elevenLabsVoiceOptions,
+  elevenLabsVoiceLabels,
+  loadingLabel,
+  failedLoadLabel,
+  setRawConfig,
+  updateConfig,
+  onCommandProvider,
+  onOwnedKeys,
+  onSelectProvider
+}: ConfigSettingsFieldProps) {
+  const [key, field] = entry
+  const selectedScope = writeScope ?? scopeProfile
+  const isPluginList = Boolean(field.plugin_default && field.type === 'list')
+  const isDisabled = isPluginList && rawConfigStatus !== 'ready'
+  const externalMemory = key === 'memory.provider' && isExternalMemoryProvider(getNested(config, key))
+
+  if (key === 'delegation.model') {
+    return (
+      <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`}>
+        <SubagentModelGate scope={selectedScope}>
+          <DelegationRouteRow config={config} onConfigChange={(next, paths) => updateConfig(next, { paths })} scope={selectedScope} />
+        </SubagentModelGate>
+      </div>
+    )
+  }
+
+  if (key === 'stt.provider') {
+    return (
+      <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`}>
+        <SttProviderField
+          config={config}
+          descriptionOverride={descriptionOverride(key, compactAgent, voiceModeDescription, agentRows)}
+          labelOverride={compactAgent ? agentRows[key]?.[0] : undefined}
+          onCommandProvider={onCommandProvider}
+          onOwnedKeys={onOwnedKeys}
+          onSelect={onSelectProvider}
+          profile={writeScope ?? requestScope}
+          schema={field}
+        />
+      </div>
+    )
+  }
+
+  if (key === 'display.personality') {
+    return (
+      <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`}>
+        <PersonalityField
+          config={config}
+          descriptionOverride={descriptionOverride(key, compactAgent, voiceModeDescription, agentRows)}
+          enumOptions={optionsFor(key, config, elevenLabsVoiceOptions, field)}
+          labelOverride={compactAgent ? agentRows[key]?.[0] : undefined}
+          onConfigChange={updateConfig}
+          profile={writeScope ?? requestScope}
+          schema={field}
+          schemaKey={key}
+          value={configFieldValue(config, key)}
+        />
+      </div>
+    )
+  }
+
+  const onFieldChange = (value: unknown) => {
+    if (isDisabled) {
+      return
+    }
+
+    if (isPluginList) {
+      setRawConfig(previous => previous ? setNested(previous, key, value) : previous)
+    }
+
+    updateConfig(setConfigField(config, key, value), {
+      paths: [key, ...(key === 'display.show_reasoning' ? ['display.platforms.cli.show_reasoning'] : [])]
+    })
+  }
+
+  return (
+    <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`}>
+      <HostGatedConfigField
+        descriptionExtra={externalMemory
+          ? <MemoryConnect profile={scopeProfile} provider={String(getNested(config, key))} />
+          : undefined}
+        descriptionOverride={descriptionOverride(key, compactAgent, voiceModeDescription, agentRows)}
+        disabled={isDisabled}
+        enumOptions={optionsFor(key, config, elevenLabsVoiceOptions, field)}
+        labelOverride={compactAgent ? agentRows[key]?.[0] : undefined}
+        onChange={onFieldChange}
+        optionLabels={labelsFor(key, elevenLabsVoiceLabels)}
+        placeholder={placeholderFor(isPluginList, rawConfigStatus, loadingLabel, failedLoadLabel)}
+        profile={writeScope ?? requestScope}
+        schema={field}
+        schemaKey={key}
+        value={valueFor(key, config, rawConfig, isPluginList)}
+      />
+      {externalMemory
+        ? <ProviderConfigPanel key={String(getNested(config, key))} profile={scopeProfile} provider={String(getNested(config, key))} />
+        : null}
+    </div>
+  )
+}
+
+interface ConfigFieldsPresentationProps {
+  showEmptyState: boolean
+  visibleFields: [string, ConfigFieldSchema][]
+  sectionId: string
+  compactAgent: boolean
+  advancedExtra?: ReactNode
+  renderField: (entry: [string, ConfigFieldSchema]) => ReactNode
+  emptyDesc: string
+  emptyTitle: string
+}
+
+function ConfigFieldsPresentation({
+  showEmptyState,
+  visibleFields,
+  sectionId,
+  compactAgent,
+  advancedExtra,
+  renderField,
+  emptyDesc,
+  emptyTitle
+}: ConfigFieldsPresentationProps) {
+  if (showEmptyState) {
+    return <EmptyState description={emptyDesc} title={emptyTitle} />
+  }
+
+  if (visibleFields.length === 0) {
+    return null
+  }
+
+  if (compactAgent) {
+    return (
+      <AgentConfigFields
+        advancedExtra={advancedExtra}
+        fields={visibleFields}
+        renderField={renderField}
+        sectionId={sectionId}
+      />
+    )
+  }
+
+  return <SettingsCard classicClassName="grid gap-1">{visibleFields.map(renderField)}</SettingsCard>
 }

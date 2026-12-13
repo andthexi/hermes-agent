@@ -14,7 +14,7 @@ until someone shows it acts only through the agent's sandbox:
   :data:`HOSTED_TOOL_ALLOWLIST`, the tools whose every effect goes through the agent's own sandbox
   (``terminal_backends.hosted_scope``). Everything else (memory, recall, todo, vision, browser, web,
   MCP, connectors, catalog, delegation, skills, cron, ...) is refused before its handler. The agent
-  loop asks once per call, in ``agent.tool_executor.execution._dispatch_authorized_once``: the one function every
+  loop asks once per call, in ``agent.tool_executor._dispatch_authorized_once``: the one function every
   sequential, concurrent and batched call goes through, whatever executes it (inline agent tools,
   memory-provider and context-engine tools, the registry, connectors). The execution primitives also
   ask, for callers outside the loop: ``ToolRegistry.dispatch`` (execute_code RPC, the session kernel,
@@ -58,114 +58,16 @@ import asyncio
 import concurrent.futures
 import contextlib
 import contextvars
-import functools
-import json
 import logging
 import threading
 import time
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
-from typing import Any, Optional, TypedDict
+from typing import Optional, TypedDict
 
 from utils import env_var_enabled
 
 logger = logging.getLogger(__name__)
-
-_EXACT_TOOL_SCOPE: contextvars.ContextVar[frozenset[str] | None] = contextvars.ContextVar(
-    "hermes_exact_tool_scope", default=None,
-)
-
-
-def current_exact_tool_scope() -> frozenset[str] | None:
-    """Return the immutable task grant, or None for legacy unrestricted callers."""
-    return _EXACT_TOOL_SCOPE.get()
-
-
-@contextlib.contextmanager
-def exact_tool_scope(allowed_names: Iterable[str] | None):
-    """Bind an immutable exact-name grant for a dispatch lifetime; nested grants intersect."""
-    frozen = None if allowed_names is None else frozenset(allowed_names)
-    ancestor = current_exact_tool_scope()
-    if ancestor is not None:
-        frozen = ancestor if frozen is None else ancestor & frozen
-    token = _EXACT_TOOL_SCOPE.set(frozen)
-    try:
-        yield frozen
-    finally:
-        _EXACT_TOOL_SCOPE.reset(token)
-
-
-def exact_tool_name_block(agent: Any, raw_name: str) -> str | None:
-    """Refuse an ungranted literal before alias or parser normalization."""
-    scope = current_exact_tool_scope()
-    policy = getattr(agent, "_delegation_launch_policy", None)
-    if scope is None and policy is not None:
-        scope = getattr(policy, "admitted_tool_names", None)
-        if scope is None:
-            scope = getattr(policy, "tools", None)
-    if scope is None or raw_name in scope:
-        return None
-    if not scope:
-        return "Tool call refused: this child was launched with an empty tool grant; no Hermes tools are permitted."
-    return f"Tool call refused: {raw_name!r} is outside this child's exact tool grant."
-
-
-def canonical_tool_name(function_name: str) -> str:
-    """Apply a compatibility alias only when the original literal is granted."""
-    # health: allow PLC0415 -- tools.calls imports this context module; load aliases only when resolving a call.
-    from tools.calls import _LEGACY_TOOL_ALIASES
-    scope = current_exact_tool_scope()
-    if scope is not None and function_name not in scope:
-        return function_name
-    mapped = _LEGACY_TOOL_ALIASES.get(function_name)
-    return mapped if isinstance(mapped, str) else function_name
-
-
-def exact_tool_scope_for_agent(function):
-    """Decorate an executor entry to bind that agent's launch grant for its lifetime."""
-    @functools.wraps(function)
-    def scoped(agent_arg: Any, *args: Any, **kwargs: Any):
-        policy = getattr(agent_arg, "_delegation_launch_policy", None)
-        allowed = None
-        if policy is not None:
-            allowed = getattr(policy, "admitted_tool_names", None)
-            if allowed is None:
-                allowed = getattr(policy, "tools", None)
-        with exact_tool_scope(allowed):
-            if len(args) >= 3 and isinstance(args[0], str) and isinstance(args[1], dict):
-                name, arguments, task_id = args[:3]
-                if refusal := exact_tool_refusal(name):
-                    call_id = kwargs.get("tool_call_id")
-                    trace = kwargs.get("tool_request_middleware_trace") or []
-                    # health: allow PLC0415 -- inline_tool_executors imports tools.registry, which imports this context module.
-                    from agent.inline_tool_executors import emit_terminal_post_tool_call
-                    result = json.dumps({"error": refusal}, ensure_ascii=False)
-                    emit_terminal_post_tool_call(
-                        agent_arg, function_name=name, function_args=arguments, result=result,
-                        effective_task_id=task_id, tool_call_id=call_id, status="blocked",
-                        error_type="tool_grant_refused", error_message=refusal, middleware_trace=trace,
-                    )
-                    return result
-            return function(agent_arg, *args, **kwargs)
-    return scoped
-
-
-def exact_tool_refusal(name: str) -> str | None:
-    """Refuse an exact out-of-grant concrete registered name without alias repair."""
-    scope = current_exact_tool_scope()
-    if scope is not None and name.startswith("connectors__"):
-        if not scope:
-            return "Tool call refused: this task has an empty exact tool grant; no tools are permitted."
-        if name in scope and {"tool_call", "manage_connections"}.issubset(scope):
-            return None
-        return f"Connector entry {name!r} is only callable through an explicitly granted tool_call batch."
-    if scope is None or name in scope:
-        return None
-    if not scope:
-        return ("Tool call refused: this child was launched with an empty exact tool grant "
-                "(empty tool grant); no Hermes tools are permitted.")
-    return f"Tool call refused: {name!r} is outside this child's exact tool grant."
-
 
 # --- Interruption ---
 

@@ -106,7 +106,7 @@ def test_soft_interrupt_with_tool_reason_is_attributed_to_the_system():
     from types import SimpleNamespace
     from unittest.mock import patch
 
-    import agent.tool_executor.execution as te
+    import agent.tool_executor as te
 
     agent = _bare_agent()
     agent._touch_activity = lambda *_: None

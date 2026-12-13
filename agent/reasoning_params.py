@@ -9,34 +9,7 @@ import time
 
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
 from agent.message_sanitization import matches_reasoning_echo_family
-from agent.reasoning_effort import clamp_config_to_levels
-from agent.route_verdicts import route_visit
 from utils import base_url_host_matches
-
-
-def recover_strict_child_reasoning_rejection(agent, retry, recovered_with_pool):
-    """Refuse, rather than remap, an explicitly selected child reasoning level."""
-    if getattr(agent, "_strict_reasoning_effort", False) is True:
-        requested = getattr(agent, "_strict_requested_reasoning_effort", None)
-        sent = getattr(agent, "_wire_reasoning_config", None)
-        if isinstance(requested, str) and isinstance(sent, dict) and sent.get("effort") == requested:
-            agent._strict_reasoning_effort_rejected = True
-            agent._wire_reasoning_config = None
-            retry.reasoning_mandatory_retry_visit = route_visit(agent)
-            return False, recovered_with_pool
-    return None
-
-def drop_rejected_reasoning_fields(agent, sent: dict) -> None:
-    """Omit rejected reasoning fields until the route changes (route default)."""
-    agent._reasoning_effort_rejected = True
-    agent._vprint(
-        f"{agent.log_prefix}⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using the route's default until the route changes, retrying...",
-        force=True, diagnostic=True,
-    )
-    logging.getLogger("agent.conversation_loop").warning(
-        "%sReasoning-disable recovery: dropping reasoning config for %s", agent.log_prefix, agent.model,
-    )
-
 
 # Static OpenRouter fallback when the live /v1/models capability cache is cold.
 _OPENROUTER_REASONING_PREFIXES = (
@@ -85,11 +58,6 @@ def unset_reasoning_default(agent) -> dict | None:
     ``build_api_kwargs_extras``), a model the catalog / ``model_overrides`` mark
     ``supports_reasoning: false``, or a local Ollama model whose ``/api/show`` lacks ``thinking``.
     """
-    if getattr(agent, "_strict_reasoning_effort", False) is True:
-        requested = getattr(agent, "_strict_requested_reasoning_effort", None)
-        if isinstance(requested, str) and requested:
-            return {"enabled": requested != "none", "effort": requested}
-        return None
     if getattr(agent, "api_mode", None) != "chat_completions":
         return None
     provider = str(getattr(agent, "provider", "") or "")
@@ -118,88 +86,12 @@ def unset_reasoning_default(agent) -> dict | None:
     return dict(default)
 
 
-def _consume_ephemeral_reasoning_off(agent) -> bool:
-    """Consume the one-shot "answer without thinking" continuation flag.
-
-    Set by the length-continuation path when a request returned reasoning but NO
-    visible content (thinking ate the output cap); continuation turns never replay
-    prior reasoning, so thinking ON would re-burn the budget. When True the caller
-    overrides the wire reasoning_config with ``{"enabled": False, "effort": "none"}``
-    for exactly the next call. Prompt-cache cost is bounded to ONE cold prefix write
-    on config-sensitive providers (Anthropic, OpenAI) — far cheaper than four futile
-    full-budget continuations.
-    """
-    consumed = bool(getattr(agent, "_ephemeral_reasoning_off", False))
-    if consumed:
-        agent._ephemeral_reasoning_off = False
-    return consumed
-
-
-def _reasoning_config_for_wire(agent):
-    """``agent.reasoning_config`` with the one-shot reasoning-off override applied.
-
-    Once the route has answered a disable with "reasoning is mandatory"
-    (``agent._reasoning_disable_rejected``), every disable — configured or
-    the one-shot continuation override — is dropped until the route
-    changes: the request goes out without a reasoning config and the route
-    applies its own default.
-    """
-    cfg = agent.reasoning_config
-    if getattr(agent, "_strict_reasoning_effort", False) is True:
-        if getattr(agent, "_strict_reasoning_effort_rejected", False) is True:
-            raise ValueError("Strict explicit reasoning effort was already rejected; refusing a default-effort request.")
-        if not isinstance(cfg, dict) or (cfg.get("enabled") is not False and cfg.get("effort") is None):
-            raise ValueError("Strict reasoning request has no explicit effort to preserve.")
-        agent._wire_reasoning_config = cfg
-        return cfg
-    if getattr(agent, "_strict_reasoning_effort_rejected", False) is True:
-        agent._wire_reasoning_config = None
-        return None
-    ephemeral_off = _consume_ephemeral_reasoning_off(agent)
-    if getattr(agent, "_reasoning_effort_rejected", False):
-        # The route rejected the configured LEVEL itself (#100536: ``reasoning.effort: max``). Omit the
-        # reasoning fields until the route changes (route default), as the auxiliary ladder does.
-        agent._wire_reasoning_config = None
-        return None
-    if cfg is None:
-        # Unset effort: the profile's default (custom: medium), recorded below as what went out.
-        cfg = unset_reasoning_default(agent)
-    cfg = clamp_config_to_levels(cfg, getattr(agent, "_reasoning_effort_levels", None))  # #164122
-    if getattr(agent, "_reasoning_disable_rejected", False):
-        # The route rejects disables. Resend exactly what the session has
-        # been sending — the user's own config — so the retry lands on the
-        # same provider cache key as every prior request. Only a config that
-        # is itself a disable changes, and that session has never sent
-        # anything else, so nothing warm is lost: a route that said the
-        # disable is *mandatory-on* gets the floor effort (closest to what
-        # the user asked for); a relay that does not know the field gets
-        # nothing (route default).
-        if isinstance(cfg, dict) and (
-            cfg.get("enabled") is False or cfg.get("effort") == "none"
-        ):
-            if getattr(agent, "_reasoning_floor_required", False):
-                from agent.auxiliary_reasoning_floor import REASONING_FLOOR_EFFORT
-                floored = {**cfg, "enabled": True, "effort": REASONING_FLOOR_EFFORT}
-                agent._wire_reasoning_config = floored
-                return floored
-            agent._wire_reasoning_config = None
-            return None
-        agent._wire_reasoning_config = cfg
-        return cfg
-    if ephemeral_off:
-        cfg = {**(cfg or {}), "enabled": False, "effort": "none"}
-    # What actually went out: the reasoning-rejection rung reads it to tell a rejected
-    # disable (drop the disable) from a rejected level (drop the reasoning fields).
-    agent._wire_reasoning_config = cfg
-    return cfg
-
 class ReasoningParamsMixin:
     """Reasoning-parameter gating and echo policy (see module docstring)."""
 
     def _supports_reasoning_extra_body(self) -> bool:
-        """True when reasoning extra_body is safe to send, or needed to preserve an explicit child effort."""
-        if getattr(self, "_strict_reasoning_effort", False):
-            return True
+        """True when reasoning extra_body is safe to send: OpenRouter forwards unknown extra_body upstream and
+        some routes 400 on ``reasoning``, so gate to known reasoning-capable families and direct Nous Portal."""
         url = self._base_url_lower
         if base_url_host_matches(url, "nousresearch.com") or base_url_host_matches(url, "ai-gateway.vercel.sh"):
             return True
@@ -259,9 +151,8 @@ class ReasoningParamsMixin:
         return profile_for_host(str(getattr(self, "base_url", None) or ""))
 
     def _endpoint_reasoning_payload(self) -> dict | None:
-        """Explicit task effort bypasses the endpoint default payload; transport validation handles support."""
-        if getattr(self, "_strict_reasoning_effort", False):
-            return None
+        """``reasoning_payload`` of the profile gating this endpoint's reasoning for the agent's model and
+        ``reasoning_config`` (``_reasoning_endpoint_profile``), or None when no profile does."""
         base_url = getattr(self, "base_url", None)
         profile = self._reasoning_endpoint_profile()
         if profile is None:

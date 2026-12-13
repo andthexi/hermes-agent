@@ -1176,10 +1176,9 @@ def run_migrations(
                     candidate = working
                 elif candidate != working and (cfg := _cfg()).supports_file_tooling():
                     # The file save's normalization; an in-memory backend applies the document as is.
-                    from hermes_cli.config_save import explicit_config_paths
                     candidate = cfg._strip_default_values(
                         cfg._canonicalize_config(candidate), cfg.DEFAULT_CONFIG,
-                        preserve_keys=explicit_config_paths(working))
+                        preserve_keys=cfg._explicit_config_paths(working))
             except Exception as exc:
                 results.clear()
                 results.update(before_results)

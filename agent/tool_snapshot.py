@@ -7,8 +7,6 @@ import json
 import threading
 from collections import OrderedDict
 from typing import Optional
-from agent.delegation_launch import effective_tool_ceiling, exact_tool_surface, narrow_tool_surface
-from tools.deferral import ToolSearchConfig, assemble_tool_defs
 
 from tools.user_device.schema import apply_device_parameter
 
@@ -109,33 +107,22 @@ def _publish_tool_snapshot(
             held = _frozen_tool_names(prefix_registered) if frozen else frozenset()
             new_defs, new_names = _merge_preserving_prefix(current_defs, new_defs, prefix_registered, held)
         new_defs, new_names = _drop_session_tools(agent, new_defs, new_names)
-        retained_names = narrow_tool_surface(agent, new_defs)
-        if retained_names is not None:
-            new_names = retained_names
-            staged_engine_names.intersection_update(retained_names)
-        engine_names = getattr(agent, "_context_engine_tool_names", None)
-        retained_engine_names = (set(engine_names) | staged_engine_names) if isinstance(engine_names, set) else None
-        if retained_names is not None and retained_engine_names is not None:
-            retained_engine_names.intersection_update(new_names)
         # Record the generation (the one read BEFORE the build: a registration that landed during it may
         # be missing from these definitions) and selection even when unchanged, so an in-flight older
         # caller can't clobber.
         agent._tool_snapshot_generation = max(published_gen, snapshot_generation)
         agent._tool_snapshot_selection = selection
         # Same name set: nothing to publish, unless the caller is content_aware
-        # (explicit reload, compaction) and the serialized schema bytes moved. Context-engine
-        # routing still reconciles: a stale post-build name must not outlive its tool grant.
+        # (explicit reload, compaction) and the serialized schema bytes moved.
         if new_names == current and not (content_aware and _tool_defs_content_changed(agent, new_defs)):
-            if isinstance(engine_names, set):
-                engine_names.clear()
-                engine_names.update(retained_engine_names or ())
             return None
         agent.tools = new_defs
         agent.valid_tool_names = new_names
         # Publish context-engine routing names atomically with the snapshot.
+        engine_names = getattr(agent, "_context_engine_tool_names", None)
         if isinstance(engine_names, set):
             engine_names.clear()
-            engine_names.update(retained_engine_names or ())
+            engine_names.update(staged_engine_names)
         return new_names - current
 
 
@@ -172,22 +159,8 @@ def refresh_agent_mcp_tools(
     snapshot_generation = registry._generation
     from agent.delegation_backends import adopt_built_backend, saved_backend
     built_backend = saved_backend()
-    ceiling = effective_tool_ceiling(agent)
-    if ceiling is None:
-        raw_defs = get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled,
-                                        quiet_mode=quiet_mode) or []
-    else:
-        raw_defs = get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled,
-                                        quiet_mode=True, skip_tool_search_assembly=True) or []
-    new_defs = agent_tool_surface(agent, list(raw_defs))
-    if ceiling is not None:
-        new_defs = agent_tool_surface(agent, exact_tool_surface(agent, new_defs) or [])
-        if ceiling & {"tool_search", "tool_describe", "tool_call"}:
-            direct = [item for item in raw_defs if item.get("function", {}).get("name") in ceiling
-                      and item.get("function", {}).get("name") not in {"tool_search", "tool_describe", "tool_call"}]
-            bridge = assemble_tool_defs(direct, config=ToolSearchConfig.from_raw({"enabled": "on"})).tool_defs
-            present = {_def_name(item) for item in new_defs}
-            new_defs.extend(item for item in bridge if _def_name(item) in ceiling and _def_name(item) not in present)
+    new_defs = agent_tool_surface(agent, list(
+        get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled, quiet_mode=quiet_mode) or []))
     new_names = {_def_name(t) for t in new_defs}
     # Post-build families re-appended on LOCALS only; live attributes untouched until publish.
     staged_engine_names = _reinject_post_build_tools(agent, new_defs, new_names)
@@ -416,12 +389,6 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     _reinject_authorized_dynamic_tools(agent, merged, merged_names)
     merged, merged_names = _drop_session_tools(agent, merged, merged_names)
     merged = _refresh_name_dependent_defs(merged, {_def_name(d) for d in pinned_defs} - merged_names, fresh)
-    retained_names = narrow_tool_surface(agent, merged)
-    if retained_names is not None:
-        merged_names = retained_names
-    context_engine_names = getattr(agent, "_context_engine_tool_names", None)
-    if isinstance(context_engine_names, set):
-        context_engine_names.intersection_update(merged_names)
     # A pin keeps its bytes, except the ``device`` parameter, which follows the device this agent was built for.
     merged = apply_device_parameter(agent, merged)
     changed = merged != fresh_defs

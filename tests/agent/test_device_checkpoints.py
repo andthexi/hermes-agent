@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.tool_executor.execution import _ToolCallRef, _begin_tool_execution
+from agent.tool_executor import _ToolCallRef, _begin_tool_execution
 
 
 class _Checkpoints:

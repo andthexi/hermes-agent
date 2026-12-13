@@ -163,7 +163,7 @@ def _capture_hook(tmp_path, monkeypatch, event="post_tool_call", matcher="memory
 
 
 def _memory_call(tmp_path):
-    from agent.tool_executor import execution as te
+    from agent import tool_executor as te
     from tests.tools.test_hosted_deny_by_default import _call, _make_agent
     agent, messages = _make_agent(tmp_path), []
     te.execute_tool_calls_sequential(agent, SimpleNamespace(tool_calls=[_call("c1", "memory", {

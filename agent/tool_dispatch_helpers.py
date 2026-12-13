@@ -118,7 +118,7 @@ def _extend_tool_timeout(tool_name: str, default: float | None) -> float | None:
 
 
 def _requires_extended_tool_deadline(tool_name: str) -> bool:
-    from agent.tool_executor.execution import _resolve_concurrent_tool_timeout
+    from agent.tool_executor import _resolve_concurrent_tool_timeout
 
     default = _resolve_concurrent_tool_timeout()
     return _extend_tool_timeout(tool_name, default) != default

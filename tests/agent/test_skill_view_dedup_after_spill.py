@@ -152,11 +152,7 @@ def test_dedup_stub_row_does_not_release_the_entry_it_points_at(home, monkeypatc
 def _without_tool_executor():
     import agent
 
-    saved_modules = {
-        name: sys.modules.pop(name)
-        for name in list(sys.modules)
-        if name == "agent.tool_executor" or name.startswith("agent.tool_executor.")
-    }
+    saved_mod = sys.modules.pop("agent.tool_executor", None)
     had_attr = hasattr(agent, "tool_executor")
     saved_attr = getattr(agent, "tool_executor", None)
     if had_attr:
@@ -164,8 +160,10 @@ def _without_tool_executor():
     try:
         yield
     finally:
-        for name, module in saved_modules.items():
-            sys.modules[name] = module
+        if saved_mod is not None:
+            sys.modules["agent.tool_executor"] = saved_mod
+        else:
+            sys.modules.pop("agent.tool_executor", None)
         if had_attr:
             agent.tool_executor = saved_attr
         elif hasattr(agent, "tool_executor"):
