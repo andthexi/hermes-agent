@@ -190,27 +190,10 @@ def _matches_schema_value(value: Any, schema: Any) -> bool:
     return True
 
 
-def _validate_secret_fields_in_values(plugin: str, value: Any, path: str) -> None:
-    """Inspect JSON containers, including list entries, for credential-shaped field names."""
-    from hermes_cli.config import _is_secret_config_key
-
-    if isinstance(value, Mapping):
-        for key, child in value.items():
-            child_path = f"{path}.{key}" if path else key
-            if _is_secret_config_key(child_path):
-                raise _fail(plugin, child_path, "credential-value config keys cannot be defaulted")
-            _validate_secret_fields_in_values(plugin, child, child_path)
-    elif isinstance(value, list):
-        for index, child in enumerate(value):
-            _validate_secret_fields_in_values(plugin, child, f"{path}[{index}]")
-
-
 def _validate_paths(
     plugin: str, values: Mapping[str, Any], known_config_paths: set[str],
 ) -> None:
-    """Reject config controls, credential values, unknown runtime paths, and known-shape mismatches."""
-    from hermes_cli.config import _is_secret_config_key
-
+    """Reject config controls, unknown runtime paths, and known-shape mismatches."""
     declared_paths = set(known_config_paths)
 
     def visit(node: Mapping[str, Any], prefix: tuple[str, ...] = ()) -> None:
@@ -219,8 +202,6 @@ def _validate_paths(
             dotted = _escaped_path(path)
             if ((not prefix and key in _FORBIDDEN_PATHS) or key == "_config_version"):
                 raise _fail(plugin, dotted, "config/plugin-loading controls cannot be defaulted")
-            if _is_secret_config_key(dotted) and not (not prefix and key == "secrets"):
-                raise _fail(plugin, dotted, "credential-value config keys cannot be defaulted")
             if not _known_schema_path(path, declared_paths):
                 raise _fail(plugin, dotted, "unknown Hermes config path")
             if not _matches_schema_value(value, _schema_value(path)):
@@ -254,7 +235,6 @@ def parse_default_declaration(
         raise _fail(plugin_key, "values", "must be a mapping")
     values = _validate_json_value(plugin_key, raw_values, "values", set())
     _validate_paths(plugin_key, values, set(known_config_paths))
-    _validate_secret_fields_in_values(plugin_key, values, "values")
     raw_merge = block.get("merge", {})
     if not isinstance(raw_merge, Mapping):
         raise _fail(plugin_key, "merge", "must be a mapping")

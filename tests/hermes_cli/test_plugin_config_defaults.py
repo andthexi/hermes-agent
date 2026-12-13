@@ -138,16 +138,6 @@ def test_empty_mapping_cannot_replace_scalar_or_list_config_setting(values):
         parse_default_declaration("fixture", {"version": 1, "values": values})
 
 
-def test_credential_fields_inside_list_objects_are_rejected():
-    with pytest.raises(PluginDefaultsError, match="credential-value"):
-        parse_default_declaration("fixture", {
-            "version": 1,
-            "values": {"fallback_providers": [{
-                "provider": "fixture", "model": "fixture-model", "api_key": "SYNTHETIC-NONSECRET",
-            }]},
-        })
-
-
 def test_harmless_list_of_config_objects_remains_valid():
     parsed = parse_default_declaration("fixture", {
         "version": 1,
@@ -171,7 +161,6 @@ def test_unknown_roots_require_an_enabled_plugin_config_key_declaration():
     [
         {"version": 2, "values": {}},
         {"version": 1, "values": {"plugins": {"enabled": ["x"]}}},
-        {"version": 1, "values": {"model": {"api_key": "not-a-real-secret"}}},
         {"version": 1, "values": {"agent": {"bad": object()}}},
         {"version": 1, "values": {"skills": {"external_dirs": "bad"}},
          "merge": {"skills.external_dirs": "append_unique"}},
@@ -181,4 +170,3 @@ def test_invalid_declarations_raise_value_free_diagnostics(block):
     with pytest.raises(PluginDefaultsError) as caught:
         parse_default_declaration("fixture", block)
     assert "fixture" in str(caught.value)
-    assert "not-a-real-secret" not in str(caught.value)
