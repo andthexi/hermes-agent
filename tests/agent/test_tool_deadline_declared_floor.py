@@ -14,8 +14,8 @@ import time
 
 import pytest
 
-from agent.tool_executor import execution as tool_executor
-from agent.tool_executor.execution import (
+from agent import tool_executor
+from agent.tool_executor import (
     _ManagedToolResult,
     _ToolTimeoutResult,
     _run_sequential_tool_execution_middleware,

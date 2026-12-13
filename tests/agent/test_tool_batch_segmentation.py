@@ -589,7 +589,7 @@ class TestSegmentedDispatchIntegration:
 
         with (
             patch("tools.calls.handle_function_call", side_effect=fake_handle),
-            patch("agent.tool_executor.execution._budget_for_agent", return_value=budget),
+            patch("agent.tool_executor._budget_for_agent", return_value=budget),
         ):
             agent._execute_tool_calls(msg, messages, "task-1")
 
@@ -618,7 +618,7 @@ class TestSegmentedDispatchIntegration:
         assert _kinds(_plan_tool_batch_segments(calls)) == ["sequential"]
         assert agent.steer("preserve malformed-call steer after budget enforcement")
 
-        with patch("agent.tool_executor.execution._budget_for_agent", return_value=budget):
+        with patch("agent.tool_executor._budget_for_agent", return_value=budget):
             agent._execute_tool_calls(msg, messages, "task-1")
 
         assert len(messages) == 2

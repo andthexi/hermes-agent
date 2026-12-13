@@ -2,7 +2,7 @@ import { foldPersonalityName } from '@/lib/personalities'
 import { asText, normalize } from '@/lib/text'
 import { LIVE_ENGINE_SIGN_IN } from '@/lib/voice-live'
 import { localShowReasoning } from '@/store/reasoning-disclosure'
-import type { ConfigFieldSchema } from '@/types/config-field-schema'
+import type { ConfigFieldSchema } from '@/types/hermes'
 import type { HermesConfig, HermesConfigRecord, ToolsetInfo } from '@/types/hermes'
 
 import { BUILTIN_PERSONALITIES, ENUM_OPTIONS, PROVIDER_GROUPS, SECTIONS } from './constants'

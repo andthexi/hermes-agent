@@ -290,10 +290,8 @@ class TestRemoteSharedHostLockdown(unittest.TestCase):
         # Behaviour, not command text: replay the recorded setup + launch
         # commands through a real shell against a private temp root.
         import shutil
-        import secrets
+        import subprocess
         import tempfile
-        from tests.tools._child_env_fixtures import RunToCompletionEnv
-
         mkdir_cmd = next(c for c in commands
                          if "mkdir -p" in c and "hermes_exec_" in c)
         env_ship, token = ships["sandbox.env"], tokens["sandbox.env"]
@@ -301,23 +299,21 @@ class TestRemoteSharedHostLockdown(unittest.TestCase):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root, True)
         local = root + sandbox
-        transport = RunToCompletionEnv(root)
-        sh = lambda command: transport.execute(command.replace(sandbox, local))
-        self.assertEqual(sh(mkdir_cmd)["returncode"], 0)
-        for directory in (local, f"{local}/rpc"):
-            self.assertEqual(os.stat(directory).st_mode & 0o777, 0o700, directory)
+        sh = lambda c: subprocess.run(["bash", "-c", c.replace(sandbox, local)],
+                                      capture_output=True, text=True, check=False)
+        self.assertEqual(sh(mkdir_cmd).returncode, 0)
+        for d in (local, f"{local}/rpc"):
+            self.assertEqual(os.stat(d).st_mode & 0o777, 0o700, d)
         with open(f"{local}/sandbox.env", "w") as fh:
             fh.write(env_ship.args[2])
         with open(f"{local}/script.py", "w") as fh:
             fh.write("import os, sys\nprint(os.environ['HERMES_RPC_TOKEN'])\nsys.exit(7)\n")
-        # The child receives the private env-file token; only the outer-shell
-        # marker is observable after the subshell exits. Never include the
-        # token value in an assertion message.
-        run = sh(run_cmd + ' ; echo "[${HERMES_RPC_TOKEN:-}]"')["output"].splitlines()
-        self.assertEqual(len(run), 2)
-        self.assertTrue(secrets.compare_digest(run[0], token))
-        self.assertEqual(run[1], "[]")
-        self.assertEqual(sh(run_cmd)["returncode"], 7)
+        # The env reaches the child, its exit code is the command's, and the
+        # token never leaks into the outer shell (the backend's session
+        # snapshot dump; issue #71296 class).
+        run = sh(run_cmd + ' ; echo "[${HERMES_RPC_TOKEN:-}]"')
+        self.assertEqual(run.stdout.splitlines(), [token, "[]"], run.stderr)
+        self.assertEqual(sh(run_cmd).returncode, 7)
 
 
 @unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")

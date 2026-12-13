@@ -14,8 +14,8 @@ import { Loader2 } from '@/lib/icons'
 import { asText } from '@/lib/text'
 import { notifyError } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
-import type { ConfigFieldSchema } from '@/types/config-field-schema'
 import type {
+  ConfigFieldSchema,
   HermesConfigRecord,
   ToolEnvVar,
   ToolProvider,

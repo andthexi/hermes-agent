@@ -92,10 +92,9 @@ def _begin_model_config(selected: str, provider: str) -> tuple[dict, dict]:
 def _commit_model_config(cfg: dict) -> None:
     """Persist this model setup's explicit model paths and deactivate any OAuth provider."""
     from hermes_cli.auth import deactivate_provider
-    from hermes_cli.config import save_config
-    from hermes_cli.config_save import explicit_config_paths
+    from hermes_cli.config import _explicit_config_paths, save_config
     model = cfg.get("model")
-    paths = explicit_config_paths({"model": model}) if isinstance(model, dict) else set()
+    paths = _explicit_config_paths({"model": model}) if isinstance(model, dict) else set()
     save_config(cfg, preserve_keys=paths)
     deactivate_provider()
 

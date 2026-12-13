@@ -34,7 +34,7 @@ def _agent_kwargs(toolsets):
 
 def _run_tool(agent, task_id, name, args):
     """One tool call the way the turn loop finishes it: real dispatch, then the executor's commit."""
-    from agent.tool_executor.execution import _ToolCallRef, _commit_tool_result
+    from agent.tool_executor import _ToolCallRef, _commit_tool_result
     from model_tools import handle_function_call
     from tools.results import DEFAULT_BUDGET
     result = handle_function_call(name, args, task_id=task_id, session_id=agent.session_id)

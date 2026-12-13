@@ -95,7 +95,7 @@ def test_a_process_that_outlives_the_wait_is_reported_once(home, monkeypatch):
 
 
 def test_the_wait_runs_under_the_activity_heartbeat(home, monkeypatch):
-    import agent.tool_executor.execution as executor
+    import agent.tool_executor as executor
 
     beats = []
     real = executor._run_with_activity_heartbeat

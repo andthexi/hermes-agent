@@ -37,7 +37,6 @@ from agent.turn_failure_copy import (
     _NONRETRYABLE_LABELS, _REASON_EXTRA_LINES, CONTENT_POLICY_NEXT_STEPS, content_policy_copy, exhausted_copy, limit_reset_copy, nonretryable_copy,
     provider_label_for, site_copy, stamp_failure,
 )
-from agent.reasoning_params import drop_rejected_reasoning_fields, recover_strict_child_reasoning_rejection
 from agent.route_verdicts import route_visit
 from agent.turn_retry_state import TurnRetryState
 from agent.turn_recovery_codex import (
@@ -307,6 +306,7 @@ def recover_before_classification(
                 "images stay in the session history.",
             )
             return True, active_system_prompt
+
     # A strict schema rejected a replayed reasoning key BY NAME: record it per (provider, host, model)
     # and retry once; build_api_request re-shapes api_messages without it. An unnamed upstream error
     # never counts, and a key already recorded falls through to normal handling (no loop).
@@ -314,6 +314,7 @@ def recover_before_classification(
     if _status_ok and (_new := record_reasoning_field_rejection(agent, _err_body, _sent or api_messages)):
         _vlines(agent, f"⚠️  {agent.model} rejected replayed {', '.join(sorted(_new))} — retrying without it for this model.")
         return True, active_system_prompt
+
     # AnthropicBedrock SDK raises "Unexpected event order" when Bedrock errors before
     # message_start; fall back to native Converse for this session.
     if (
@@ -629,8 +630,15 @@ def _recover_rejected_effort(agent, api_error, sent: dict) -> bool:
         agent._reasoning_effort_levels = levels
         _vlines(agent, f"⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using {clamped['effort']} (it accepts {', '.join(levels)}), retrying...")
         return True
-    drop_rejected_reasoning_fields(agent, sent)
+    _drop_rejected_effort(agent, sent)
     return False
+
+
+def _drop_rejected_effort(agent, sent: dict) -> None:
+    """Omit the reasoning fields until the route changes (route default)."""
+    agent._reasoning_effort_rejected = True
+    _vlines(agent, f"⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using the route's default until the route changes, retrying...")
+    logger.warning("%sReasoning-effort recovery: dropping reasoning config for %s", agent.log_prefix, agent.model)
 
 
 def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bool:
@@ -651,7 +659,7 @@ def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bo
         if _retry.reasoning_clamp_visit != visit or _retry.reasoning_clamp_drop_visit == visit or not isinstance(sent, dict):
             return False
         _retry.reasoning_clamp_drop_visit = visit
-        drop_rejected_reasoning_fields(agent, sent)
+        _drop_rejected_effort(agent, sent)
         return True
     _retry.reasoning_mandatory_retry_visit = visit
     if isinstance(sent, dict) and sent.get("enabled") is not False and sent.get("effort") not in (None, "none"):
@@ -761,14 +769,8 @@ def recover_after_classification(
             "messages with image parts found; surfacing original error."
         )
 
-    if classified.reason == FailoverReason.reasoning_mandatory:
-        if (strict_effort_recovery := recover_strict_child_reasoning_rejection(
-            agent, _retry, recovered_with_pool
-        )) is not None:
-            return strict_effort_recovery
-        if _recover_reasoning_rejection(agent, api_error, _retry):
-            return True, recovered_with_pool
-
+    if classified.reason == FailoverReason.reasoning_mandatory and _recover_reasoning_rejection(agent, api_error, _retry):
+        return True, recovered_with_pool
 
     # Provider rejected the image bytes; shrinking can't help, so strip image parts.
     # Strip ONLY the per-call copy: replacing msg["content"] on the shallow api_messages

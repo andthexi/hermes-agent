@@ -160,7 +160,7 @@ def _resolve_parked_bridge_call(
     """Read-only bridge resolution for a parked MCP tool (no reconnect).
 
     Returns ``None`` when *args* does not name a parked MCP tool in scope, ``(error, None)``
-    when exact, hosted or session toolset policy blocks it, or ``(None, (name, raw_args, True))`` to hand
+    when hosted or session toolset policy blocks it, or ``(None, (name, raw_args))`` to hand
     off to ``handle_function_call`` so hooks and approval middleware run before revival.
     """
     entries, parse_err = ts.normalize_tool_call_entries(args)
@@ -173,8 +173,6 @@ def _resolve_parked_bridge_call(
     server_name = lookup_parked_mcp_tool(name)
     if server_name is None:
         return None
-    if refusal := tool_context.exact_tool_refusal(name):
-        return tool_error(refusal), None
     if refusal := tool_context.hosted_tool_refusal(name):
         return tool_error(refusal), None
     if not is_parked_mcp_tool_selected(name, server_name, enabled_toolsets, disabled_toolsets):
@@ -188,7 +186,7 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
     """Handle a Tool Search bridge call (tool_search / tool_describe / tool_call).
 
     None when *function_name* is not a bridge tool; ``(result, None)`` for a
-    finished catalog read or error; ``(None, (name, args, needs_validation))`` when a
+    finished catalog read or error; ``(None, (name, args))`` when a validated
     tool_call should be re-dispatched as the real tool.
     """
     try:
@@ -197,7 +195,6 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
         return None
     if not ts.is_bridge_tool(function_name):
         return None
-    exact_scope = tool_context.current_exact_tool_scope()
     # Un-collapsed catalog scoped to the session's toolsets, so a restricted
     # session (subagent, kanban worker) can't reach the whole registry via the bridge.
     try:
@@ -205,34 +202,13 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
                                             quiet_mode=True, skip_tool_search_assembly=True) or []
     except Exception:
         current_defs = []
-    session_names = ts.session_tool_names(current_defs)
-    if exact_scope is not None:
-        current_defs = [item for item in current_defs
-                        if (item.get("function") or {}).get("name") in exact_scope]
     args = function_args or {}
     from tools.managed_gateway_identity import CallRef
     call = CallRef(turn_id=ids.turn_id, tool_call_id=ids.tool_call_id, task_id=ids.task_id) if ids else None
     if function_name == ts.TOOL_SEARCH_NAME:
         return ts.dispatch_tool_search(args, current_tool_defs=current_defs, call=call), None
     if function_name == ts.TOOL_DESCRIBE_NAME:
-        result = ts.dispatch_tool_describe(args, current_tool_defs=current_defs, call=call)
-        requested = args.get("names")
-        requested = [requested] if isinstance(requested, str) else requested
-        if exact_scope is not None and isinstance(requested, list):
-            denied = [name for name in requested if isinstance(name, str)
-                      and name in session_names and name not in exact_scope]
-            if denied:
-                payload = json.loads(result)
-                not_found = [name for name in payload.get("not_found", []) if name not in denied]
-                if not_found:
-                    payload["not_found"] = not_found
-                else:
-                    payload.pop("not_found", None)
-                    payload.pop("hint", None)
-                errors = payload.setdefault("errors", {})
-                errors.update({name: tool_context.exact_tool_refusal(name) for name in denied})
-                result = json.dumps(payload, ensure_ascii=False)
-        return result, None
+        return ts.dispatch_tool_describe(args, current_tool_defs=current_defs, call=call), None
     # Session-scoped names for the error path below: a core tool stripped from this
     # session (clarify in a subagent) must not be told to "call it directly".
     underlying_name, underlying_args, err = ts.resolve_underlying_call(args, ts.session_tool_names(current_defs))
@@ -244,8 +220,6 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
         if not ts.connections_in_scope(current_defs):
             return tool_error("Connectors are not available in this session."), None
         return None, (underlying_name, underlying_args, False)
-    if refusal := tool_context.exact_tool_refusal(underlying_name):
-        return tool_error(refusal), None
     # Defense in depth: resolve_underlying_call only checks the global
     # registry; also require membership in the session-scoped catalog.
     # Session-gated GUI tools fail fast with their real reason (#120413):
@@ -428,7 +402,6 @@ def handle_function_call(
     it (single-fire contract). enabled/disabled_toolsets scope the Tool Search
     bridge catalog to this session's grant (None = unrestricted).
     """
-    literal_function_name = function_name
     function_args = coerce_tool_args(function_name, function_args)
     if not isinstance(function_args, dict):
         function_args = {}
@@ -446,10 +419,6 @@ def handle_function_call(
         _emit_post_tool_call_hook(function_name=function_name, function_args=function_args, result=result,
                                   **asdict(ids), middleware_trace=list(trace), **extra)
         return result
-
-    if refusal := tool_context.exact_tool_refusal(literal_function_name):
-        function_name = literal_function_name
-        return _emit(tool_error(refusal), duration_ms=_elapsed_ms(start))
 
     # Tool Search bridge: tool_search / tool_describe are catalog reads handled
     # inline; tool_call is unwrapped so every downstream hook (pre/post, edit

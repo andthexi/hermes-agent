@@ -6,7 +6,7 @@ import { useSearchParams } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
-import type { ConfigFieldSchema } from '@/types/config-field-schema'
+import type { ConfigFieldSchema } from '@/types/hermes'
 import type { HermesConfigRecord } from '@/types/hermes'
 
 import { useAgentSettingsLayoutCopy } from '../agent-settings/settings-layout-copy'

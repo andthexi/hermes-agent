@@ -70,7 +70,7 @@ def _run_batch(agent, calls):
 
     with (
         patch("tools.calls.handle_function_call", side_effect=fake_handle),
-        patch("agent.tool_executor.execution._budget_for_agent", return_value=budget),
+        patch("agent.tool_executor._budget_for_agent", return_value=budget),
     ):
         agent._execute_tool_calls(SimpleNamespace(content="", tool_calls=calls), messages, "task-1")
     return messages

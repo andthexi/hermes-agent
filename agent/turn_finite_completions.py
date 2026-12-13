@@ -101,7 +101,7 @@ def finite_completion_note(agent: Any, owner: Optional[str]) -> Optional[str]:
         # the session once this turn ends, instead of consuming it here.
         return None
     from agent.completion_notices.awaiting import awaits_notification
-    from agent.tool_executor.execution import _run_with_activity_heartbeat
+    from agent.tool_executor import _run_with_activity_heartbeat
     from terminal_backends.process_registry import process_registry
 
     _hold_owned_processes(process_registry, owner)

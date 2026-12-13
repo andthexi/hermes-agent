@@ -557,7 +557,7 @@ class TestConcurrentToolTimeoutMigration:
     """_resolve_concurrent_tool_timeout keeps its exact legacy contract."""
 
     def _resolver(self):
-        from agent.tool_executor import execution as tool_executor
+        from agent import tool_executor
 
         return tool_executor._resolve_concurrent_tool_timeout
 
@@ -586,12 +586,12 @@ class TestSequentialToolTimeoutResolver:
     """_resolve_sequential_tool_timeout: own key, inherits concurrent default."""
 
     def _resolver(self):
-        from agent.tool_executor import execution as tool_executor
+        from agent import tool_executor
 
         return tool_executor._resolve_sequential_tool_timeout
 
     def test_inherits_concurrent_default(self, monkeypatch):
-        from agent.tool_executor import execution as tool_executor
+        from agent import tool_executor
 
         monkeypatch.setattr("agent.deadline._timeouts_section", dict)
         monkeypatch.delenv("HERMES_CONCURRENT_TOOL_TIMEOUT_S", raising=False)

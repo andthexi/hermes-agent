@@ -3,7 +3,7 @@ import { act, useState, type ChangeEvent, type ReactNode, type SetStateAction } 
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { ProfileContext } from "@/contexts/profile-context";
-import { createConfigPageActions } from "./config-page-actions";
+import { createConfigPageActions } from "./ConfigPage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiMocks = vi.hoisted(() => ({

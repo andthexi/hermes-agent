@@ -83,10 +83,6 @@ def _pin_environment() -> None:
     # Third-party packages pick a native backend at import time from ``sys.platform``
     # (psutil loads ``_pslinux`` and its POSIX-only imports); load them for the real host first.
     import psutil
-    # Resolve this interpreter's build configuration while sys.platform still names the host;
-    # later imports can ask sysconfig for it after the deterministic Linux pin below.
-    import sysconfig
-    sysconfig.get_config_vars()
     sys.platform = "linux"  # skills index ``platforms:`` gate
 
     import hermes_time

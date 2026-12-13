@@ -264,18 +264,6 @@ describe('connection-aware plugin host APIs', () => {
     })
   })
 
-  it('pins an ambient SSH profile delete to the active connection and target profile', async () => {
-    vi.mocked(activeGatewayConnectionId).mockReturnValue('ssh-vps')
-
-    await host.deleteProfile('worker')
-
-    expect(retireLocalProfileGateways).not.toHaveBeenCalled()
-    expect(deleteProfile).toHaveBeenCalledWith('worker', {
-      connectionId: 'ssh-vps',
-      profile: 'worker'
-    })
-  })
-
   it('refreshes the profile inventory before asking Electron for routes', async () => {
     const getProfileRoutes = vi.fn(async () => [
       { connectionId: 'connection-local', mode: 'local', profile: 'desktop-primary', targetProfile: 'desktop-primary' },

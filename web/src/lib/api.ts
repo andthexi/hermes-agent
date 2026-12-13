@@ -3,13 +3,19 @@ import {
   type ModelOptionProvider,
   type ModelOptionsResult,
 } from "@hermes/shared";
-import { createConfigApi } from "./api-config";
-import { createSessionApi } from "./api-sessions";
-import { createConditionalJsonGet, HTTP_NOT_MODIFIED, type FetchJSONBaseOptions, type FetchJSONOptions } from "./api-conditional";
-export { HTTP_NOT_MODIFIED } from "./api-conditional";
-import { appendProfileParam, appendQueryParam } from "./api-session-query";
-export type { SessionQueryOptions } from "./api-session-query";
-export type { PaginatedSessions, SessionImportResponse, SessionInfo, SessionLatestDescendantResponse, SessionMessage, SessionMessagesResponse, SessionSearchResponse, SessionSearchResult, SessionStoreStats } from "./api-sessions";
+import { createDashboardSessionMutations } from "./session-mutations";
+import { createConditionalGet, HTTP_NOT_MODIFIED } from "./api-conditional";
+import {
+  appendProfileParam,
+  appendQueryParam,
+  appendSessionFilters,
+  normalizeSessionQueryOptions,
+  type SessionQueryOptions,
+} from "./api-session-query";
+
+export type { SessionQueryOptions };
+
+const mutateSessionHttp = createDashboardSessionMutations(fetchJSON);
 
 import type { AuxiliaryModelsResponse, ModelAssignmentResponse } from "./api-aux";
 import type { StatusResponse } from "./api-status";
@@ -261,7 +267,14 @@ export async function fetchJSON<T = unknown>(
   return res.json();
 }
 
-const conditionalGet = createConditionalJsonGet(fetchJSON);
+// Conditional-GET list reads (#165247): ETag revalidation, cache and 304
+// handling live in ./api-conditional; fetchJSON provides the plumbing.
+const conditionalGet = createConditionalGet(<T,>(
+  url: string,
+  options: { ifNoneMatch?: string; onEtag: (etag: string | null) => void },
+) => fetchJSON<T>(url, undefined, options));
+
+/** Test seam: drop every stored conditional-GET validator. */
 export const __resetConditionalCacheForTests = conditionalGet.reset;
 
 /** Encode a plugin registry key for URL paths (preserves `/` segment separators). */
@@ -406,7 +419,31 @@ export const api = {
       window.location.assign(`${BASE}/login`);
       return r;
     }),
-  ...createSessionApi(fetchJSON, appendProfileParam, getManagementProfile, conditionalGet),
+  getSessions: (
+    limit = 20,
+    offset = 0,
+    profileOrOptions: string | SessionQueryOptions = getManagementProfile(),
+    order: "created" | "recent" = "created",
+  ) => {
+    const options = normalizeSessionQueryOptions(profileOrOptions, order, getManagementProfile());
+    return conditionalGet.get<PaginatedSessions>(
+      appendSessionFilters(
+        `/api/sessions?limit=${limit}&offset=${offset}&order=${options.order ?? order}`,
+        options,
+      ),
+    );
+  },
+  getSessionMessages: (id: string, profile = getManagementProfile()) =>
+    fetchJSON<SessionMessagesResponse>(
+      appendProfileParam(
+        `/api/sessions/${encodeURIComponent(id)}/messages?limit=500&order=latest`,
+        profile,
+      ),
+    ),
+  getSessionDetail: (id: string, profile = getManagementProfile()) =>
+    fetchJSON<SessionInfo>(
+      appendProfileParam(`/api/sessions/${encodeURIComponent(id)}`, profile),
+    ),
   /**
    * Directories a FRESH dashboard chat may start in: the profile's explicit
    * projects plus discovered git repos (session-derived + scanned). ``scan``
@@ -420,6 +457,63 @@ export const api = {
         "scan",
         scan ? "1" : undefined,
       ),
+    ),
+  getSessionLatestDescendant: (id: string, profile = getManagementProfile()) =>
+    fetchJSON<SessionLatestDescendantResponse>(
+      appendProfileParam(
+        `/api/sessions/${encodeURIComponent(id)}/latest-descendant`,
+        profile,
+      ),
+    ),
+  deleteSession: (id: string, profile = getManagementProfile()) =>
+    mutateSessionHttp<{ ok: boolean }>(id, "DELETE", {}, profile),
+  getEmptySessionsCount: (profile = getManagementProfile()) =>
+    fetchJSON<{ count: number }>(
+      appendProfileParam("/api/sessions/empty/count", profile),
+    ),
+  deleteEmptySessions: (profile = getManagementProfile()) =>
+    fetchJSON<{ ok: boolean; deleted: number }>(
+      appendProfileParam("/api/sessions/empty", profile),
+      {
+        method: "DELETE",
+      },
+    ),
+  bulkDeleteSessions: (ids: string[], profile = getManagementProfile()) =>
+    fetchJSON<{ ok: boolean; deleted: number; skipped_active?: string[] }>("/api/sessions/bulk-delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids, profile: profile || undefined }),
+    }),
+  renameSession: (id: string, title: string, profile = getManagementProfile()) =>
+    mutateSessionHttp<{ ok: boolean; title: string }>(id, "PATCH", { title }, profile),
+  getSessionStats: (profile = getManagementProfile()) =>
+    fetchJSON<SessionStoreStats>(appendProfileParam("/api/sessions/stats", profile)),
+  exportSessionUrl: (id: string, profile = getManagementProfile()) =>
+    appendProfileParam(`/api/sessions/${encodeURIComponent(id)}/export`, profile),
+  importSessions: (
+    sessions: Array<Record<string, unknown>>,
+    profile = getManagementProfile(),
+  ) => {
+    const id = sessions[0]?.id;
+    if (typeof id !== "string" || !id) return Promise.reject(new Error("session id is required"));
+    return mutateSessionHttp<SessionImportResponse>(id, "POST", { sessions }, profile);
+  },
+  pruneSessions: (
+    older_than_days: number,
+    source?: string,
+    profile = getManagementProfile(),
+  ) =>
+    fetchJSON<{ ok: boolean; removed: number; skipped_open: number }>(
+      "/api/sessions/prune",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          older_than_days,
+          source,
+          profile: profile || undefined,
+        }),
+      },
     ),
   listFiles: (path?: string) => {
     const query = path ? `?path=${encodeURIComponent(path)}` : "";
@@ -472,7 +566,13 @@ export const api = {
     fetchJSON<ModelsAnalyticsResponse>(
       appendProfileParam(`/api/analytics/models?days=${days}`, profile),
     ),
-  ...createConfigApi(fetchJSON, appendProfileParam, getManagementProfile),
+  getConfig: (profile = getManagementProfile()) =>
+    fetchJSON<Record<string, unknown>>(appendProfileParam("/api/config", profile)),
+  getConfigSource: (profile = getManagementProfile()) =>
+    fetchJSON<Record<string, unknown>>(appendProfileParam("/api/config?raw_source=true", profile)),
+  getDefaults: () => fetchJSON<Record<string, unknown>>("/api/config/defaults"),
+  getSchema: (profile = getManagementProfile()) =>
+    fetchJSON<{ fields: Record<string, unknown>; category_order: string[] }>(appendProfileParam("/api/config/schema", profile)),
   getModelInfo: (profile = getManagementProfile()) =>
     fetchJSON<ModelInfoResponse>(appendProfileParam("/api/model/info", profile)),
   getModelOptions: (
@@ -525,6 +625,22 @@ export const api = {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(answer),
+    }),
+  saveConfig: (config: Record<string, unknown>, profile = getManagementProfile(), unsetPaths: string[] = []) =>
+    fetchJSON<{ ok: boolean }>(appendProfileParam("/api/config", profile), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ config, write_mode: "explicit_patch", unset_paths: unsetPaths }),
+    }),
+  getConfigRaw: (profile = getManagementProfile()) =>
+    fetchJSON<{ yaml: string; path?: string }>(
+      appendProfileParam("/api/config/raw", profile),
+    ),
+  saveConfigRaw: (yaml_text: string, profile = getManagementProfile()) =>
+    fetchJSON<{ ok: boolean }>(appendProfileParam("/api/config/raw", profile), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ yaml_text }),
     }),
   getEnvVars: () => fetchJSON<Record<string, EnvVarInfo>>("/api/env"),
   setEnvVar: (key: string, value: string) =>
@@ -755,6 +871,20 @@ export const api = {
         body: JSON.stringify({ key, profile: profile || undefined }),
       },
     ),
+
+  // Session search (FTS5)
+  searchSessions: (
+    q: string,
+    profileOrOptions: string | SessionQueryOptions = getManagementProfile(),
+  ) => {
+    const options = normalizeSessionQueryOptions(profileOrOptions, "created", getManagementProfile());
+    return fetchJSON<SessionSearchResponse>(
+      appendSessionFilters(
+        `/api/sessions/search?q=${encodeURIComponent(q)}`,
+        options,
+      ),
+    );
+  },
 
   // OAuth provider management
   getOAuthProviders: () =>
@@ -1347,6 +1477,24 @@ export interface DebugShareResponse {
   redacted: boolean;
 }
 
+export interface SessionStoreStats {
+  total: number;
+  active_store: number;
+  archived: number;
+  messages: number;
+  by_source: Record<string, number>;
+}
+
+export interface SessionImportResponse {
+  ok: boolean;
+  imported: number;
+  skipped: number;
+  detached: number;
+  imported_ids: string[];
+  skipped_ids: string[];
+  errors: Array<Record<string, unknown>>;
+}
+
 export interface SkillHubResult {
   name: string;
   description: string;
@@ -1666,6 +1814,24 @@ export interface CheckpointsResponse {
   total_bytes: number;
 }
 
+/** Per-call overrides for ordinary {@link fetchJSON} calls. */
+interface FetchJSONBaseOptions {
+  /** When true, a 401 response is surfaced as a normal thrown error rather
+   *  than triggering the loopback stale-token page reload (e.g. /api/auth/me). */
+  allowUnauthorized?: boolean;
+  /** Receives the response's ETag header on every 2xx. */
+  onEtag?: (etag: string | null) => void;
+}
+
+/** Per-call overrides for {@link fetchJSON}, including conditional GET. */
+interface FetchJSONOptions extends FetchJSONBaseOptions {
+  ifNoneMatch?: string; // Sent as If-None-Match; on 304 fetchJSON resolves with HTTP_NOT_MODIFIED.
+}
+
+/** Sentinel returned by {@link fetchJSON} when an ``ifNoneMatch`` conditional
+ *  GET hit: the caller's cached value still describes the resource. */
+export { HTTP_NOT_MODIFIED };
+
 export interface ActionStatusResponse {
   exit_code: number | null;
   lines: string[];
@@ -1706,6 +1872,40 @@ export interface ChatWorkspacesResponse {
   default_cwd: string;
   home: string;
   scan_enabled: boolean;
+}
+
+export interface SessionInfo {
+  id: string;
+  source: string | null;
+  model: string | null;
+  title: string | null;
+  started_at: number;
+  ended_at: number | null;
+  last_active: number;
+  is_active: boolean;
+  message_count: number;
+  tool_call_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  preview: string | null;
+  parent_session_id?: string | null;
+  /** Owning profile stamped by the list/detail endpoints (the store the row
+   * was read from). Absent on search-endpoint rows, which carry no stamp. */
+  profile?: string;
+}
+
+export interface SessionLatestDescendantResponse {
+  requested_session_id: string;
+  session_id: string;
+  path: string[];
+  changed: boolean;
+}
+
+export interface PaginatedSessions {
+  sessions: SessionInfo[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface EnvVarInfo {
@@ -1749,6 +1949,29 @@ export interface TelegramOnboardingApplyResponse {
   restart_action?: string;
   restart_pid?: number | null;
   restart_error?: string;
+}
+
+export interface SessionMessage {
+  role: "user" | "assistant" | "system" | "tool";
+  content: string | null;
+  tool_calls?: Array<{
+    id: string;
+    function: { name: string; arguments: string };
+  }>;
+  tool_name?: string;
+  tool_call_id?: string;
+  timestamp?: number;
+}
+
+export interface SessionMessagesResponse {
+  session_id: string;
+  messages: SessionMessage[];
+  pagination?: {
+    limit: number;
+    offset: number;
+    order: "latest" | "oldest";
+    returned: number;
+  };
 }
 
 export interface LogsResponse {
@@ -2012,6 +2235,18 @@ export interface ToolsetEnvResult {
   saved: string[];
   skipped: string[];
   is_set: Record<string, boolean>;
+}
+
+export interface SessionSearchResult extends SessionInfo {
+  session_id: string;
+  snippet: string;
+  role: string | null;
+  session_started: number | null;
+  lineage_root?: string;
+}
+
+export interface SessionSearchResponse {
+  results: SessionSearchResult[];
 }
 
 // ── Model info types ──────────────────────────────────────────────────

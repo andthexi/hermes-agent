@@ -202,10 +202,10 @@ def test_on_tool_start_hook_registration_and_fail_open_dispatch(monkeypatch, cap
 def test_tool_executor_fires_on_tool_start_after_pre_tool_call_and_skips_when_blocked(monkeypatch):
     """_dispatch_authorized_once fires on_tool_start after pre_tool_call with modified args, never when blocked,
     and never lets a hanging/raising on_tool_start block tool execution."""
-    from agent.tool_executor.execution import _ManagedToolResult, _ToolCallRef, _dispatch_authorized_once
+    from agent.tool_executor import _ManagedToolResult, _ToolCallRef, _dispatch_authorized_once
 
     monkeypatch.setattr("hermes_cli.plugins._resolve_hook_callback_timeout", lambda: 0.05)
-    monkeypatch.setattr("agent.tool_executor.execution._emit_terminal_post_tool_call", lambda *_a, **_kw: None)
+    monkeypatch.setattr("agent.tool_executor._emit_terminal_post_tool_call", lambda *_a, **_kw: None)
 
     events: list[tuple[str, dict]] = []
     mgr = PluginManager()
@@ -397,7 +397,7 @@ def test_deferred_tool_call_bridge_fires_on_tool_start_once_for_inner_tool_only(
     """Deferred tool_call bridge emits on_tool_start exactly once for the inner tool (never 'tool_call'),
     emits zero times when pre_tool_call blocks the inner tool, and emits once for tool_search/tool_describe."""
     from agent.agent_runtime_helpers import invoke_tool
-    from agent.tool_executor.execution import (
+    from agent.tool_executor import (
         _ToolCallRef,
         _resolve_sequential_dispatch,
         _run_agent_tool_execution_middleware,
@@ -519,7 +519,7 @@ def test_acp_edit_approval_denial_on_executor_path_emits_zero_on_tool_start(monk
     approval emits exactly one."""
     from acp_adapter.edit_approval import reset_edit_approval_requester, set_edit_approval_requester
     from agent.agent_runtime_helpers import invoke_tool
-    from agent.tool_executor.execution import (
+    from agent.tool_executor import (
         _ToolCallRef,
         _resolve_sequential_dispatch,
         _run_agent_tool_execution_middleware,

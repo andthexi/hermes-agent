@@ -2095,6 +2095,78 @@ def _strip_managed_keys_for_save(config: dict[str, Any]) -> dict[str, Any]:
     return config
 
 
+def _restore_unedited_plugin_defaults(
+    config: dict[str, Any], raw: dict[str, Any], explicit_paths: set[tuple[str, ...]], *,
+    home: Path, managed: dict[str, Any],
+) -> dict[str, Any]:
+    """Keep inherited manifest leaves out of saves unless their path was explicitly edited."""
+    if not isinstance(raw, dict):
+        return config
+    from hermes_cli.config_plugin_defaults import PluginDefaultsError
+    from hermes_cli.plugins_config_defaults import collect_config_default_layers
+
+    try:
+        normalized_raw = _normalize_root_model_keys(copy.deepcopy(raw))
+        layers, _signature = collect_config_default_layers(home, normalized_raw, managed)
+    except PluginDefaultsError:
+        return config
+
+    def walk(values: dict[str, Any], prefix: tuple[str, ...] = ()):
+        for key, value in values.items():
+            path = (*prefix, key)
+            if isinstance(value, dict):
+                yield from walk(value, path)
+            else:
+                yield path
+
+    for declaration in layers:
+        for path in walk(declaration.values):
+            if path in explicit_paths:
+                continue
+            dotted = ".".join(part.replace(".", "\\.") for part in path)
+            raw_block: tuple[int, Any] | None = None
+            for depth in range(1, len(path)):
+                ancestor = ".".join(part.replace(".", "\\.") for part in path[:depth])
+                ancestor_value = _get_nested(normalized_raw, ancestor)
+                if ancestor_value is not _MISSING and not isinstance(ancestor_value, dict):
+                    raw_block = (depth, ancestor_value)
+                    break
+            if raw_block is not None:
+                depth, ancestor_value = raw_block
+                ancestor_parts = path[:depth]
+                ancestor = ".".join(part.replace(".", "\\.") for part in ancestor_parts)
+                written_ancestor = _get_nested(config, ancestor)
+                if written_ancestor is _MISSING or not isinstance(written_ancestor, dict):
+                    continue
+                authored_below = any(intent[:depth] == ancestor_parts for intent in explicit_paths)
+                if authored_below:
+                    _unset_nested(config, dotted)
+                else:
+                    _set_nested(config, ancestor, copy.deepcopy(ancestor_value))
+                    if ancestor_parts == ("agent",) and "max_turns" in normalized_raw:
+                        config["max_turns"] = copy.deepcopy(normalized_raw["max_turns"])
+                continue
+
+            config_blocks_path = False
+            for depth in range(1, len(path) + 1):
+                written_path = ".".join(part.replace(".", "\\.") for part in path[:depth])
+                written_value = _get_nested(config, written_path)
+                if written_value is _MISSING:
+                    config_blocks_path = True
+                    break
+                if depth < len(path) and not isinstance(written_value, dict):
+                    config_blocks_path = True
+                    break
+            if config_blocks_path:
+                continue
+            source_value = _get_nested(normalized_raw, dotted)
+            if source_value is _MISSING:
+                _unset_nested(config, dotted)
+            else:
+                _set_nested(config, dotted, copy.deepcopy(source_value))
+    return config
+
+
 def _commented_sections_for_save(normalized: dict[str, Any]) -> Optional[str]:
     """Commented-out example blocks for features that are off/unconfigured."""
     parts = []
@@ -2134,9 +2206,8 @@ def save_config(
             config = rebase_for_save(config, _raw_for_paths, merge_existing)
             normalized = _canonicalize_config(config)
             canonical_raw = _canonicalize_config(_raw_for_paths) if _raw_for_paths else {}
-            from hermes_cli.config_save import restore_unedited_plugin_defaults
             if _worker_config_snapshot() is None:
-                normalized = restore_unedited_plugin_defaults(
+                normalized = _restore_unedited_plugin_defaults(
                     normalized, _raw_for_paths, set(preserve_keys or ()), home=get_hermes_home(),
                     managed=managed_scope.load_managed_config() or {},
                 )

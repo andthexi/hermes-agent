@@ -53,7 +53,7 @@ class TestExecuteToolCalls:
         messages = []
         with (
             patch("tools.calls.handle_function_call", return_value="ok") as mock_hfc,
-            patch("agent.tool_executor.execution.time.sleep") as mock_sleep,
+            patch("agent.tool_executor.time.sleep") as mock_sleep,
         ):
             agent._execute_tool_calls_sequential(mock_msg, messages, "task-1")
         assert mock_hfc.call_count == 2
@@ -601,8 +601,7 @@ class TestConcurrentToolExecution:
 
 
     def test_managed_tool_pipeline_rejects_second_dispatch(self, agent, monkeypatch):
-        from agent import relay_tools
-        from agent.tool_executor import execution as tool_executor
+        from agent import relay_tools, tool_executor
 
         dispatched = []
         duplicate_errors = []
@@ -653,8 +652,7 @@ class TestConcurrentToolExecution:
         agent,
         monkeypatch,
     ):
-        from agent import relay_tools
-        from agent.tool_executor import execution as tool_executor
+        from agent import relay_tools, tool_executor
 
         dispatched = []
         results = []

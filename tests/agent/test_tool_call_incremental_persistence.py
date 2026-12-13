@@ -366,7 +366,7 @@ def test_execute_tool_calls_sequential_flushes_each_tool_result_before_next_disp
     with (
         patch("tools.calls.handle_function_call", side_effect=_fake_dispatch) as disp,
         patch(
-            "agent.tool_executor.execution.maybe_persist_tool_result",
+            "agent.tool_executor.maybe_persist_tool_result",
             side_effect=lambda **kwargs: kwargs["content"],
         ),
     ):
@@ -418,7 +418,7 @@ def test_sequential_keyboard_interrupt_emits_results_for_all_calls():
     with (
         patch("tools.calls.handle_function_call", side_effect=_interrupt_dispatch),
         patch(
-            "agent.tool_executor.execution.maybe_persist_tool_result",
+            "agent.tool_executor.maybe_persist_tool_result",
             side_effect=lambda **kwargs: kwargs["content"],
         ),
         pytest.raises(KeyboardInterrupt),
@@ -476,7 +476,7 @@ def test_tool_result_is_durable_before_ui_completion_on_abnormal_exit(
         with (
             dispatch_patch,
             patch(
-                "agent.tool_executor.execution.maybe_persist_tool_result",
+                "agent.tool_executor.maybe_persist_tool_result",
                 side_effect=lambda **kwargs: kwargs["content"],
             ),
             pytest.raises(GeneratorExit, match="simulated process termination"),
@@ -524,7 +524,7 @@ def test_connector_data_use_rides_the_tool_message_and_survives_a_reload(tmp_pat
 
     try:
         with (patch("tools.calls.handle_function_call", side_effect=_dispatch),
-              patch("agent.tool_executor.execution.maybe_persist_tool_result", side_effect=lambda **kw: kw["content"])):
+              patch("agent.tool_executor.maybe_persist_tool_result", side_effect=lambda **kw: kw["content"])):
             getattr(agent, f"_execute_tool_calls_{executor_mode}")(
                 SimpleNamespace(content="", tool_calls=[_mock_tool_call(call_id="mail-call")]), messages, "task-1")
     finally:
@@ -554,7 +554,7 @@ def test_failed_tool_result_persist_blocks_completion_projection(executor_mode):
     with (
         dispatch_patch,
         patch(
-            "agent.tool_executor.execution.maybe_persist_tool_result",
+            "agent.tool_executor.maybe_persist_tool_result",
             side_effect=lambda **kwargs: kwargs["content"],
         ),
     ):
@@ -587,7 +587,7 @@ def test_segmented_batch_stops_before_later_segment_after_persist_failure():
         patch.object(agent, "_invoke_tool", return_value="first result") as invoke,
         patch("tools.calls.handle_function_call", return_value="second result") as dispatch,
         patch(
-            "agent.tool_executor.execution.maybe_persist_tool_result",
+            "agent.tool_executor.maybe_persist_tool_result",
             side_effect=lambda **kwargs: kwargs["content"],
         ),
     ):
@@ -638,7 +638,7 @@ def test_execute_tool_calls_concurrent_flushes_each_tool_result_in_order():
     with (
         patch.object(agent, "_invoke_tool", side_effect=_fake_invoke) as inv,
         patch(
-            "agent.tool_executor.execution.maybe_persist_tool_result",
+            "agent.tool_executor.maybe_persist_tool_result",
             side_effect=lambda **kwargs: kwargs["content"],
         ),
     ):

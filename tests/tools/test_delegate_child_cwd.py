@@ -34,7 +34,7 @@ def repo(tmp_path, monkeypatch):
     _git("add", "a.txt", cwd=repo)
     _git("commit", "-qm", "init", cwd=repo)
     monkeypatch.setattr("agent.subagents.child_run._get_worktree_isolation", lambda: True)
-    monkeypatch.setattr("agent.subagents.routes.capture_parent_workspace", lambda _p: str(repo))
+    monkeypatch.setattr("agent.subagents.spawn._resolve_workspace_hint", lambda _p: str(repo))
     monkeypatch.setattr("agent.subagents.child_run._resolve_workspace_hint", lambda _p: str(repo))
     monkeypatch.setenv("TERMINAL_CWD", str(repo))
     return repo
@@ -117,8 +117,8 @@ def test_a_child_of_a_chat_that_ran_cd_starts_from_where_the_chat_is(repo, bound
     from tools.terminal_tool import record_session_cwd
     start = tmp_path / "start"
     start.mkdir()
-    monkeypatch.setattr("agent.subagents.routes.capture_parent_workspace", lambda _p: str(start))
-    monkeypatch.setattr("agent.subagents.child_run._resolve_workspace_hint", lambda _p: str(start))
+    for module in ("agent.subagents.spawn", "agent.subagents.child_run"):
+        monkeypatch.setattr(f"{module}._resolve_workspace_hint", lambda _p: str(start))
     record_session_cwd("parent-sess", str(repo))  # as the chat's terminal records `cd repo`
     build, seen = _pwd_model()
     parent = _parent()

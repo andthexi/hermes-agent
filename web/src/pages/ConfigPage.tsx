@@ -1,58 +1,23 @@
-import { useEffect, useLayoutEffect, useRef, useState, useMemo } from "react";
-import {
-  Code,
-  Download,
-  FormInput,
-  RotateCcw,
-  Search,
-  Upload,
-  X,
-  Settings2,
-  Settings,
-  Bot,
-  Monitor,
-  Palette,
-  Users,
-  Brain,
-  Package,
-  Lock,
-  Globe,
-  Mic,
-  Volume2,
-  Ear,
-  ClipboardList,
-  MessageCircle,
-  Wrench,
-  FileQuestion,
-  Cloud,
-  Sparkles,
-  LayoutDashboard,
-  BookOpen,
-  Route,
-  History,
-  Shield,
-  FileOutput,
-  RefreshCw,
-} from "lucide-react";
-import { api } from "@/lib/api";
-import { getNestedValue, setNestedValue } from "@/lib/nested";
-import { useRawConfigSource } from "@/lib/use-raw-config-source";
-import { useConfigYamlSource } from "@/lib/use-config-yaml-source";
-import { buildExplicitConfigPatch } from "@/lib/config-write";
-import { createConfigPageActions } from "./config-page-actions";
-import { useToast } from "@nous-research/ui/hooks/use-toast";
-import { Toast } from "@nous-research/ui/ui/components/toast";
-import { AutoField } from "@/components/AutoField";
-import { Button } from "@nous-research/ui/ui/components/button";
-import { Spinner } from "@nous-research/ui/ui/components/spinner";
-import { ConfirmDialog } from "@nous-research/ui/ui/components/confirm-dialog";
-import { Input } from "@nous-research/ui/ui/components/input";
-import { useI18n } from "@/i18n";
-import { usePageHeader } from "@/contexts/usePageHeader";
-import { useProfileScope } from "@/contexts/useProfileScope";
-import { PluginSlot } from "@/plugins";
-import { errorMessage } from "@/lib/api-error";
-import { ConfigPageBody } from "./config-page-body";
+import { useEffect, useLayoutEffect, useRef, useState, useMemo, type ChangeEvent, type Dispatch, type SetStateAction, type ComponentType, type ReactNode, useCallback } from "react"
+import { Code, Download, FormInput, RotateCcw, Search, Upload, X, Settings2, Settings, Bot, Monitor, Palette, Users, Brain, Package, Lock, Globe, Mic, Volume2, Ear, ClipboardList, MessageCircle, Wrench, FileQuestion, Cloud, Sparkles, LayoutDashboard, BookOpen, Route, History, Shield, FileOutput, RefreshCw, FileText, Filter } from "lucide-react"
+import { api } from "@/lib/api"
+import { getNestedValue, setNestedValue, configPathsOverlap, unsetNestedValue } from "@/lib/nested"
+import { buildExplicitConfigPatch, explicitConfigPaths, mergeConfigPatchPreview } from "@/lib/config-write"
+import { useToast } from "@nous-research/ui/hooks/use-toast"
+import { Toast } from "@nous-research/ui/ui/components/toast"
+import { AutoField } from "@/components/AutoField"
+import { Button } from "@nous-research/ui/ui/components/button"
+import { Spinner } from "@nous-research/ui/ui/components/spinner"
+import { ConfirmDialog } from "@nous-research/ui/ui/components/confirm-dialog"
+import { Input } from "@nous-research/ui/ui/components/input"
+import { useI18n } from "@/i18n"
+import { usePageHeader } from "@/contexts/usePageHeader"
+import { useProfileScope } from "@/contexts/useProfileScope"
+import { PluginSlot } from "@/plugins"
+import { errorMessage } from "@/lib/api-error"
+import { Badge } from "@nous-research/ui/ui/components/badge"
+import { Card, CardContent, CardHeader, CardTitle } from "@nous-research/ui/ui/components/card"
+import { ListItem } from "@nous-research/ui/ui/components/list-item"
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
@@ -574,4 +539,374 @@ function ConfigPageInner({ profile }: { profile: string }) {
       />
     </div>
   );
+}
+
+interface ConfigPageActionsInput {
+  activeCategory: string
+  activeFields: [string, Record<string, unknown>][]
+  config: Record<string, unknown> | null
+  defaults: Record<string, unknown> | null
+  isSearching: boolean
+  rawConfig: Record<string, unknown> | null
+  rawSourceReady: boolean
+  configImported: string
+  invalidJson: string
+  resetScopeToast: string
+  searchMatchedFields: [string, Record<string, unknown>][]
+  schema: Record<string, Record<string, unknown>> | null
+  searchResults: string
+  setConfig: Dispatch<SetStateAction<Record<string, unknown> | null>>
+  setConfirmReset: Dispatch<SetStateAction<boolean>>
+  setEditedPaths: Dispatch<SetStateAction<string[]>>
+  setRawConfig: Dispatch<SetStateAction<Record<string, unknown> | null>>
+  setUnsetPaths: Dispatch<SetStateAction<string[]>>
+  showToast: (message: string, kind: 'error' | 'success') => void
+  prettyCategoryName: (category: string) => string
+}
+
+export function createConfigPageActions({
+  activeCategory,
+  activeFields,
+  config,
+  defaults,
+  isSearching,
+  rawConfig,
+  rawSourceReady,
+  configImported,
+  invalidJson,
+  resetScopeToast,
+  searchMatchedFields,
+  schema,
+  searchResults,
+  setConfig,
+  setConfirmReset,
+  setEditedPaths,
+  setRawConfig,
+  setUnsetPaths,
+  showToast,
+  prettyCategoryName
+}: ConfigPageActionsInput) {
+  const scopedFields = () => isSearching ? searchMatchedFields : activeFields
+
+  const handleReset = () => {
+    if (!defaults || !config || !rawSourceReady) return
+    if (scopedFields().length === 0) return
+    setConfirmReset(true)
+  }
+
+  const executeReset = () => {
+    if (!defaults || !config || !rawSourceReady) return
+    setConfirmReset(false)
+    const fields = scopedFields()
+    if (fields.length === 0) return
+
+    const scopeLabel = isSearching ? searchResults : prettyCategoryName(activeCategory)
+    const resetPaths = fields.map(([key]) => key)
+    setUnsetPaths(previous => [...new Set([...previous, ...resetPaths])])
+    setEditedPaths(previous => previous.filter(path => !resetPaths.includes(path)))
+    setRawConfig(previous => {
+      const source = previous ?? rawConfig
+      if (!source) return previous
+      let next = source
+      for (const path of resetPaths) next = unsetNestedValue(next, path)
+      return next
+    })
+
+    let nextConfig = config
+    for (const path of resetPaths) {
+      if (!schema?.[path]?.plugin_default) {
+        nextConfig = setNestedValue(nextConfig, path, getNestedValue(defaults, path))
+      }
+    }
+    setConfig(nextConfig)
+    showToast(resetScopeToast.replace('{scope}', scopeLabel), 'success')
+  }
+
+  const handleExport = () => {
+    if (!rawSourceReady || !rawConfig) return
+    const blob = new Blob([JSON.stringify(rawConfig, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'hermes-config.json'
+    link.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const handleImport = (event: ChangeEvent<HTMLInputElement>) => {
+    if (!rawSourceReady || !rawConfig) {
+      event.target.value = ''
+      return
+    }
+    const file = event.target.files?.[0]
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      try {
+        const imported: unknown = JSON.parse(String(reader.result))
+        if (typeof imported !== 'object' || imported === null || Array.isArray(imported)) {
+          throw new Error('Config import must be an object')
+        }
+        const importedConfig = imported as Record<string, unknown>
+        const importedPaths = explicitConfigPaths(importedConfig)
+        setConfig(previous => mergeConfigPatchPreview(previous ?? {}, importedConfig))
+        setRawConfig(previous => {
+          const source = previous ?? rawConfig
+          return source ? mergeConfigPatchPreview(source, importedConfig) : previous
+        })
+        setEditedPaths(previous => [...new Set([...previous, ...importedPaths])])
+        setUnsetPaths(previous => previous.filter(
+          path => !importedPaths.some(importedPath => configPathsOverlap(path, importedPath)),
+        ))
+        showToast(configImported, 'success')
+      } catch {
+        showToast(invalidJson, 'error')
+      }
+    }
+    reader.readAsText(file)
+    event.target.value = ''
+  }
+
+  return { executeReset, handleExport, handleImport, handleReset }
+}
+
+interface ConfigPageBodyProps {
+  CategoryIcon: ComponentType<{ category: string; className?: string }>
+  activeCategory: string
+  activeFields: [string, Record<string, unknown>][]
+  categories: string[]
+  categoryCounts: Record<string, number>
+  isSearching: boolean
+  onRetryYamlSource: () => void
+  onSelectCategory: (category: string) => void
+  onYamlChange: (text: string) => void
+  prettyCategoryName: (category: string) => string
+  renderFields: (fields: [string, Record<string, unknown>][], showCategory?: boolean) => ReactNode
+  searchMatchedFields: [string, Record<string, unknown>][]
+  searchQuery: string
+  yamlLoading: boolean
+  yamlMode: boolean
+  yamlStatus: ConfigYamlStatus
+  yamlText: string
+}
+
+function ConfigPageBody({
+  CategoryIcon,
+  activeCategory,
+  activeFields,
+  categories,
+  categoryCounts,
+  isSearching,
+  onRetryYamlSource,
+  onSelectCategory,
+  onYamlChange,
+  prettyCategoryName,
+  renderFields,
+  searchMatchedFields,
+  searchQuery,
+  yamlLoading,
+  yamlMode,
+  yamlStatus,
+  yamlText
+}: ConfigPageBodyProps) {
+  const { t } = useI18n()
+
+  if (yamlMode) {
+    return (
+      <Card>
+        <CardHeader className="py-3 px-4">
+          <CardTitle className="text-sm flex items-center gap-2">
+            <FileText className="h-4 w-4" />
+            {t.config.rawYaml}
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+          {yamlLoading ? (
+            <div className="flex items-center justify-center py-12">
+              <Spinner className="text-xl text-primary" />
+            </div>
+          ) : yamlStatus === 'error' ? (
+            <div className="flex items-center justify-between gap-3 p-4" role="alert">
+              <span>{t.config.failedToLoadRaw}</span>
+              <Button ghost size="sm" onClick={onRetryYamlSource}>{t.common.refresh}</Button>
+            </div>
+          ) : (
+            <textarea
+              className="flex min-h-[600px] w-full bg-transparent px-4 py-3 text-sm font-mono leading-relaxed placeholder:text-muted-foreground focus-visible:outline-none border-t border-border"
+              value={yamlText}
+              onChange={event => onYamlChange(event.target.value)}
+              spellCheck={false}
+              disabled={yamlStatus !== 'ready'}
+            />
+          )}
+        </CardContent>
+      </Card>
+    )
+  }
+
+  return (
+    <div className="flex flex-col sm:flex-row gap-4">
+      <aside aria-label={t.config.filters} className="sm:w-56 sm:shrink-0">
+        <div className="sm:sticky sm:top-4">
+          <div className="flex flex-col border border-border bg-muted/20">
+            <div className="hidden sm:flex items-center gap-2 px-3 py-2 border-b border-border">
+              <Filter className="h-3 w-3 text-text-tertiary" />
+              <span className="font-mondwest text-display text-xs tracking-[0.12em] text-text-secondary">
+                {t.config.filters}
+              </span>
+            </div>
+
+            <div className="hidden sm:block px-3 pt-2 pb-1 font-mondwest text-display text-xs tracking-[0.12em] text-text-tertiary">
+              {t.config.sections}
+            </div>
+
+            <div className="flex sm:flex-col gap-1 sm:gap-px p-2 sm:pt-1 overflow-x-auto sm:overflow-x-visible scrollbar-none sm:max-h-[calc(100vh-260px)] sm:overflow-y-auto">
+              {categories.map(category => {
+                const isActive = !isSearching && activeCategory === category
+
+                return (
+                  <ListItem
+                    key={category}
+                    active={isActive}
+                    onClick={() => onSelectCategory(category)}
+                    className="rounded-none whitespace-nowrap px-2 py-1 text-xs"
+                  >
+                    <CategoryIcon category={category} className="h-3.5 w-3.5 shrink-0" />
+                    <span className="flex-1 truncate">{prettyCategoryName(category)}</span>
+                    <span className={`text-xs tabular-nums ${isActive ? 'text-text-secondary' : 'text-text-tertiary'}`}>
+                      {categoryCounts[category] || 0}
+                    </span>
+                  </ListItem>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <div className="flex-1 min-w-0">
+        {isSearching ? (
+          <Card>
+            <CardHeader className="py-3 px-4">
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <Search className="h-4 w-4" />
+                  {t.config.searchResults}
+                </CardTitle>
+                <Badge tone="secondary" className="text-xs">
+                  {searchMatchedFields.length} {t.config.fields.replace('{s}', searchMatchedFields.length !== 1 ? 's' : '')}
+                </Badge>
+              </div>
+            </CardHeader>
+            <CardContent className="grid gap-2 px-4 pb-4">
+              {searchMatchedFields.length === 0 ? (
+                <p className="text-sm text-muted-foreground text-center py-8">
+                  {t.config.noFieldsMatch.replace('{query}', searchQuery)}
+                </p>
+              ) : renderFields(searchMatchedFields, true)}
+            </CardContent>
+          </Card>
+        ) : (
+          <Card>
+            <CardHeader className="py-3 px-4">
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <CategoryIcon category={activeCategory} className="h-4 w-4" />
+                  {prettyCategoryName(activeCategory)}
+                </CardTitle>
+                <Badge tone="secondary" className="text-xs">
+                  {activeFields.length} {t.config.fields.replace('{s}', activeFields.length !== 1 ? 's' : '')}
+                </Badge>
+              </div>
+            </CardHeader>
+            <CardContent className="grid gap-2 px-4 pb-4">{renderFields(activeFields)}</CardContent>
+          </Card>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export type ConfigYamlStatus = 'error' | 'idle' | 'loading' | 'ready'
+
+function useConfigYamlSource(profile: string, enabled: boolean) {
+  const [text, setText] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [status, setStatus] = useState<ConfigYamlStatus>('idle')
+  const [retryKey, setRetryKey] = useState(0)
+
+  const retry = useCallback(() => {
+    setText('')
+    setLoading(true)
+    setStatus('loading')
+    setRetryKey(current => current + 1)
+  }, [])
+
+  useEffect(() => {
+    if (!enabled) return
+    let cancelled = false
+    setLoading(true)
+    setStatus('loading')
+
+    api.getConfigRaw(profile || undefined)
+      .then(response => {
+        if (!cancelled) {
+          setText(response.yaml)
+          setStatus('ready')
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setText('')
+          setStatus('error')
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [enabled, profile, retryKey])
+
+  return { loading, retry, setText, status, text }
+}
+
+export type RawConfigSourceStatus = 'error' | 'loading' | 'ready'
+
+function useRawConfigSource(profile: string) {
+  const [source, setSource] = useState<Record<string, unknown> | null>(null)
+  const [status, setStatus] = useState<RawConfigSourceStatus>('loading')
+  const [retryKey, setRetryKey] = useState(0)
+
+  const retry = useCallback(() => {
+    setSource(null)
+    setStatus('loading')
+    setRetryKey(current => current + 1)
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+
+    api.getConfigSource(profile || undefined)
+      .then(next => {
+        if (!cancelled) {
+          setSource(next)
+          setStatus('ready')
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSource(null)
+          setStatus('error')
+        }
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [profile, retryKey])
+
+  return { retry, source, status }
 }

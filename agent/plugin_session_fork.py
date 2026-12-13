@@ -248,7 +248,7 @@ def _session_reach(capture: Any, names: Optional[frozenset]) -> tuple[frozenset,
     reachable when the captured ``tools[]`` advertises it, or when the session defers it behind
     Tool Search: those ``tools[]`` carry the ``tool_call`` bridge and the name is in the session's
     deferred catalog, read with the classification the session's own ``tool_call`` unwrap uses
-    (:func:`agent.tool_executor.names._tool_search_scoped_names`). ``unreached`` is None when every name
+    (:func:`agent.tool_executor._tool_search_scoped_names`). ``unreached`` is None when every name
     is reachable; ``deferred`` holds the names reached only through the bridge."""
     from tools.tool_search_catalog import TOOL_CALL_NAME
 
@@ -267,7 +267,7 @@ def _session_reach(capture: Any, names: Optional[frozenset]) -> tuple[frozenset,
 def _session_deferred_tools(parent: Any) -> frozenset:
     if parent is None:
         return frozenset()
-    from agent.tool_executor.names import _tool_search_scoped_names
+    from agent.tool_executor import _tool_search_scoped_names
 
     return _tool_search_scoped_names(parent)
 

@@ -43,7 +43,7 @@ def test_a_malformed_call_is_an_attempt_not_a_refusal(monkeypatch, segment):
     monkeypatch.setattr("tools.calls.handle_function_call", MagicMock(return_value="probe ok"))
     monkeypatch.setattr("hermes_cli.plugins._dispatch_pre_tool_call_hooks",
                         lambda *_a, **_k: ("policy says no", None))
-    monkeypatch.setattr("agent.tool_executor.execution._plan_tool_batch_segments",
+    monkeypatch.setattr("agent.tool_executor._plan_tool_batch_segments",
                         lambda calls, **_k: [(segment, list(calls))])
     calls = [_mock_tool_call(name=_PROBE, arguments="[]"), _mock_tool_call(name=_PROBE)]
     replies = MagicMock(side_effect=[

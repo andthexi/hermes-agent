@@ -52,7 +52,7 @@ from agent.tool_dispatch_helpers import (
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from terminal_backends.lifecycle import get_active_env
-from tools.context import canonical_tool_name, propagate_context_to_thread
+from tools.context import propagate_context_to_thread
 from tools.results import (
     maybe_persist_tool_result,
     enforce_turn_budget,
@@ -60,8 +60,6 @@ from tools.results import (
 )
 from tools.results import BudgetConfig, DEFAULT_BUDGET, budget_for_context_window
 from hermes_cli.observability.shared_metrics_efficiency import note_tool_result, record_tool_batch
-from agent.delegation_launch import tool_grant_refusal, tool_grant_result
-from .names import _unwrap_tool_search_call
 
 
 def _noop_release_skill_view(*_args: Any, **_kwargs: Any) -> None:
@@ -78,7 +76,7 @@ release_replaced_skill_views = getattr(_skills_tool_dedup, "release_replaced_ski
 # trim runs once the whole batch has unwound (AIAgent._execute_tool_calls) (#70684).
 _LARGE_TOOL_RESULT_TRIM_CHARS = 1_000_000
 
-logger = logging.getLogger("agent.tool_executor")
+logger = logging.getLogger(__name__)
 
 
 _pairing_tool_call_id = coalesce_tool_call_id  # canonical id used by the persisted assistant message
@@ -366,6 +364,80 @@ def _append_skipped_tool_results(
     return True
 
 
+def _tool_search_scoped_names(agent) -> frozenset:
+    """Deferrable tool names the session may invoke via ``tool_call``; the unwrap bypasses
+    the bridge's scope check in ``tools.calls.handle_function_call``, so restricted sessions
+    validate against this set. Read through the ``get_tool_definitions`` memo on every call
+    and never copied onto the agent: the memo expires with the check_fn verdicts it was
+    filtered on, a per-agent copy keyed on registry generation would not, and a recovered
+    MCP server's tools would stay uncallable for the agent's lifetime."""
+    try:
+        from tools import schemas as tool_schemas
+        from tools import deferral as _ts
+    except Exception:
+        return frozenset()
+    try:
+        return _ts.scoped_deferrable_names(tool_schemas.get_tool_definitions(
+            enabled_toolsets=getattr(agent, "enabled_toolsets", None),
+            disabled_toolsets=getattr(agent, "disabled_toolsets", None),
+            quiet_mode=True, skip_tool_search_assembly=True,
+        ) or [])
+    except Exception:
+        return frozenset()
+
+
+def _canonical_tool_name(function_name: str) -> str:
+    """Map legacy tool-name aliases BEFORE agent-loop dispatch."""
+    from tools.calls import _LEGACY_TOOL_ALIASES as _lta
+
+    return mapped if isinstance(mapped := _lta.get(function_name), str) else function_name
+
+
+def _unwrap_tool_search_call(agent, function_name: str, function_args: dict,
+                             *, flatten_probe: bool = False) -> tuple[str, dict, Optional[str]]:
+    """Peel the ``tool_call`` bridge so downstream hooks (checkpointing, guardrails, plugin
+    hooks, activity feed) see the underlying tool; ``tool_call.function`` stays untouched for
+    the transcript and tool_call_id pairing.
+
+    The unwrap bypasses handle_function_call's scope check, so session toolset scope is
+    enforced HERE. Returns ``(name, args, scope_block)``; ``scope_block`` is the block
+    message when the underlying tool is out of scope or its args fail the deferred-schema
+    probe (``flatten_probe`` collapses the probe's JSON payload to one plain string for
+    callers that wrap the message in ``{"error": ...}``).
+    """
+    scope_block: Optional[str] = None
+    try:
+        from tools import deferral as _ts
+        if function_name != _ts.TOOL_CALL_NAME:
+            return function_name, function_args, None
+        underlying, underlying_args, err = _ts.resolve_underlying_call(function_args)
+        # Connector batches keep the wrapper: scope/probe/hooks run per entry in the batch dispatcher.
+        if err or not underlying or underlying == _ts.CONNECTOR_BATCH_SENTINEL:
+            return function_name, function_args, None
+        if underlying not in _tool_search_scoped_names(agent):
+            if underlying.startswith("mcp__"):
+                from tools.mcp.manager import lookup_parked_mcp_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
+                if lookup_parked_mcp_tool(underlying) is not None:
+                    return function_name, function_args, None
+            # Session-gated GUI tools name their missing surface (#120413); anything else keeps the generic block.
+            return function_name, function_args, _ts.scope_block_reason(underlying)
+        # Validate before unwrapping: the generic bridge hides the concrete
+        # parameter schema from provider-native tool-call validation.
+        scope_block = _ts.validate_deferred_call_args(underlying, underlying_args)
+        if scope_block is None:
+            return underlying, underlying_args, None
+        if flatten_probe:
+            probe = json.loads(scope_block)
+            scope_block = (
+                f"{probe.get('error', '')} Parameters schema: "
+                f"{json.dumps(probe.get('parameters', {}), ensure_ascii=False)}. "
+                f"{probe.get('hint', '')}"
+            ).strip()
+    except Exception:
+        pass
+    return function_name, function_args, scope_block
+
+
 @dataclass
 class _ParsedCall:
     """One model tool call after alias canonicalization, arg parsing and bridge unwrap."""
@@ -382,11 +454,7 @@ class _ParsedCall:
 
 
 def _parse_tool_call(agent, tool_call, *, flatten_probe: bool = False) -> _ParsedCall:
-    from tools.context import exact_tool_name_block
-    if refusal := exact_tool_name_block(agent, tool_call.function.name):
-        args, error = _parse_tool_arguments(tool_call.function.arguments)
-        return _ParsedCall(tool_call, tool_call.function.name, args, [], error, refusal)
-    name = canonical_tool_name(tool_call.function.name)
+    name = _canonical_tool_name(tool_call.function.name)
     args, parse_error = _parse_tool_arguments(tool_call.function.arguments)
     scope_block = None
     if parse_error is None:
@@ -1303,10 +1371,6 @@ class _ConcurrentBatch:
         blocked = dispatched = False
         data_use: frozenset[str] = frozenset()
         try:
-            grant_result = tool_grant_result(agent, ref.name)
-            if grant_result is not None:
-                result, blocked, dispatched = grant_result, True, True
-                return _ToolOutcome(ref, result, 0.0, True, True)
             managed = _run_agent_tool_execution_middleware(
                 agent,
                 **ref.middleware_kwargs(),
@@ -1505,14 +1569,9 @@ def _append_batch_results(agent, messages: list, effective_task_id: str, batch: 
     failed flush (the caller must stop the batch)."""
     for i, pc in enumerate(batch.parsed_calls):
         r = batch.results[i]
-        ref = pc.ref(effective_task_id)
-        refusal = tool_grant_result(agent, ref.name)
         # A worker may finish between the deadline snapshot and this loop;
         # prefer its real result over a fabricated timeout.
-        if refusal is not None:
-            function_result, tool_duration = refusal, 0.0
-            is_error, blocked, effect_disposition = True, True, "none"
-        elif r is None:
+        if r is None:
             ref, is_error, blocked = pc.ref(effective_task_id), True, False
             function_result, tool_duration, effect_disposition = _unfinished_tool_result(
                 agent, ref, timed_out=i in batch.timed_out_indices, timeout_s=batch.timeout_s,
@@ -1542,10 +1601,6 @@ def _append_batch_results(agent, messages: list, effective_task_id: str, batch: 
     return True
 
 
-from tools.context import exact_tool_scope_for_agent as _exact_tool_scope_for_agent
-
-
-@_exact_tool_scope_for_agent
 def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, *, finalize: bool = True) -> None:
     """Execute tool calls concurrently; results are appended in original call order.
     ``finalize=False`` skips end-of-batch budget enforcement and /steer injection (the
@@ -1576,10 +1631,6 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
 
     timeout_s = batch_deadline(_resolve_concurrent_tool_timeout(), parsed_calls)
     batch = _ConcurrentBatch(agent, messages, effective_task_id, parsed_calls, timeout_s)
-    for i, pc in enumerate(parsed_calls):
-        result = tool_grant_result(agent, pc.name, fallback=pc.scope_block)
-        if result is not None:
-            batch.results[i] = _ToolOutcome(pc.ref(effective_task_id), result, 0.0, True, True)
     agent._current_tool = tool_names_str
     agent._touch_activity(f"executing {num_tools} tools concurrently: {tool_names_str}")
 
@@ -1841,7 +1892,6 @@ def _publish_sequential_result(agent, messages: list, ref: _ToolCallRef, managed
     return True
 
 
-@_exact_tool_scope_for_agent
 def execute_tool_calls_sequential(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, *, finalize: bool = True) -> None:
     from types import SimpleNamespace
     from agent.terminal_approval_batch import terminal_approval_batch, terminal_approval_runs
@@ -1879,13 +1929,6 @@ def _execute_tool_calls_sequential(agent, assistant_message, messages: list, eff
 
         pc = _parse_tool_call(agent, tool_call, flatten_probe=True)
         ref = pc.ref(effective_task_id)
-        exact_result = tool_grant_result(agent, ref.name, fallback=pc.scope_block)
-        if exact_result is not None:
-            managed = _ManagedToolResult(exact_result, ref.args, ref.trace, True, True)
-            if not _publish_sequential_result(agent, messages, ref, managed, tool_duration=0.0,
-                                              index=i, budget=_tool_budget, transform_applied=True):
-                return
-            continue
         if pc.parse_error is not None:
             if not _append_invalid_arguments_result(agent, messages, ref, pc.parse_error):
                 return
@@ -1919,7 +1962,6 @@ def _execute_tool_calls_sequential(agent, assistant_message, messages: list, eff
         _finalize_tool_batch(agent, messages, effective_task_id, len(tool_calls), _tool_budget)
 
 
-@_exact_tool_scope_for_agent
 def execute_tool_calls_segmented(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, segments=None) -> None:
     """Execute a mixed batch as ordered parallel/sequential segments (the ``(kind, calls)``
     plan from ``_plan_tool_batch_segments``), preserving per-call result order and barrier

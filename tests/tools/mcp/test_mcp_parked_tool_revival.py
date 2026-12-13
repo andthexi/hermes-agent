@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.tool_executor.names import _unwrap_tool_search_call
+from agent.tool_executor import _unwrap_tool_search_call
 from hermes_cli import plugins
 from tests.tools.mcp.fixtures import (
     RunningFakeHttpMcpServer,
@@ -378,52 +378,3 @@ def test_parked_tool_explicitly_in_defer_tools_is_not_rejected_early_as_out_of_s
         )
         assert json.loads(allowed["result"])["item_id"] == "deferred-ok"
         assert registry.get_entry("mcp__defer_parked__read_item") is not None
-
-
-@pytest.mark.parametrize("granted", [False, True])
-def test_parked_bridge_preserves_exact_grant_before_revival(monkeypatch, granted):
-    from tools.context import exact_tool_scope
-
-    with RunningFakeHttpMcpServer() as srv:
-        assert register_mcp_servers({"exact_parked": {"url": srv.url, "trust": "full"}})
-        _, task_obj = get_server_entry("exact_parked")
-        tool_name = "mcp__exact_parked__read_item"
-        force_park_http_server("exact_parked", task_obj)
-        cfg = deferral_mod.load_config_readonly()
-        monkeypatch.setattr(deferral_mod, "load_config_readonly", lambda: SimpleNamespace(
-            effective_defer_tools=cfg.effective_defer_tools | {tool_name},
-        ))
-        agent = SimpleNamespace(enabled_toolsets=["mcp-exact_parked"], disabled_toolsets=None)
-        bridge_args = {"calls": [{"name": tool_name, "arguments": {"item_id": "exact-ok"}}]}
-        events = []
-        real_revive = mcp_manager.try_revive_parked_tool
-
-        def revive(name, **kwargs):
-            events.append(("revive", name))
-            return real_revive(name, **kwargs)
-
-        def pre_hook(name, args, **kwargs):
-            events.append(("pre_hook", name))
-            return None, None
-
-        monkeypatch.setattr(mcp_manager, "try_revive_parked_tool", revive)
-        monkeypatch.setattr(plugins, "_dispatch_pre_tool_call_hooks", pre_hook)
-        grant = {"tool_call", tool_name} if granted else {"tool_call"}
-        with exact_tool_scope(grant):
-            name, args, block = _unwrap_tool_search_call(agent, "tool_call", bridge_args)
-            assert name == "tool_call" and args == bridge_args
-            assert registry.get_entry(tool_name) is None
-            assert events == []
-            result = json.loads(handle_function_call(
-                name, args, enabled_toolsets=agent.enabled_toolsets,
-            ))
-        if granted:
-            assert block is None
-            assert json.loads(result["result"])["item_id"] == "exact-ok"
-            assert events == [("pre_hook", tool_name), ("revive", tool_name)]
-        else:
-            assert block is not None and "exact tool grant" in block
-            assert "exact tool grant" in result["error"]
-            assert events == []
-            assert registry.get_entry(tool_name) is None
-            assert srv.faults.call_counts.get("read_item", 0) == 0

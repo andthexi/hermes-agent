@@ -196,7 +196,7 @@ def test_sync_aux_usage_inside_managed_tool_persists_off_relay_loop(relay_turn, 
 def test_begin_tool_execution_inside_relay_tool_persists_off_relay_loop(relay_turn, worker_agent, caplog):
     """Reporter stack 3 through the real frame: tool_executor._begin_tool_execution on a
     ThreadPoolExecutor thread inside relay_tools.execute."""
-    from agent.tool_executor import execution as tool_executor
+    from agent import tool_executor
 
     agent, store, owner = worker_agent
     caplog.set_level(logging.WARNING, logger="agent.runtime_session_store")

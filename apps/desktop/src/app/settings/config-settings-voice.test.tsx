@@ -6,11 +6,9 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
-import type { HermesConfigRecord } from '@/types/hermes'
+import { I18nProvider } from '@/i18n'
 
-import type { ConfigDraftEdit } from './config-draft'
 import type { ConfigSettings as ConfigSettingsType } from './config-settings'
-import { ConfigSettingsField } from './config-settings-field'
 
 vi.mock('./live-voice-access', () => ({
   LiveVoiceAccess: ({ onAuthChange, profile }: { onAuthChange: (key: string, value: string) => void; profile?: string }) => (
@@ -91,27 +89,41 @@ function renderVoiceSettings() {
 }
 
 describe('ConfigSettings voice providers', () => {
-  it('keeps live-engine access on the owning field and marks only its auth choice explicit', async () => {
-    const updateConfig = vi.fn<(config: HermesConfigRecord, edit?: ConfigDraftEdit) => void>()
-    const config = { voice: { voice_chat_mode: 'auto', gpt_live: { auth: 'auto' } }, display: { skin: 'mono' } }
+  it('localizes automatic and non-live voice picker labels while retaining engine brands', async () => {
+    getHermesConfigRecord.mockResolvedValue({ voice: { voice_chat_mode: 'auto' } })
+    getHermesConfigSchema.mockResolvedValue({
+      fields: { 'voice.voice_chat_mode': { type: 'select', options: ['auto', 'chained', 'gpt-live'] } }
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
-      <ConfigSettingsField
-        agentRows={{}} compactAgent={false} config={config}
-        elevenLabsVoiceLabels={{}} elevenLabsVoiceOptions={null}
-        entry={['voice.voice_chat_mode', { type: 'select', options: ['auto', 'gpt-live'] }]}
-        failedLoadLabel="failed" loadingLabel="loading" onCommandProvider={vi.fn()}
-        onOwnedKeys={vi.fn()} onSelectProvider={vi.fn().mockResolvedValue(undefined)}
-        rawConfig={{}} rawConfigStatus="ready" requestScope="coder" scopeProfile="coder"
-        setRawConfig={vi.fn()} updateConfig={updateConfig} voiceModeDescription="mode" writeScope="coder"
-      />
+      <I18nProvider configClient={null} initialLocale="fr">
+        <MemoryRouter>
+          <QueryClientProvider client={client}>
+            <ConfigSettings activeSectionId="voice" importInputRef={createRef<HTMLInputElement>()} />
+          </QueryClientProvider>
+        </MemoryRouter>
+      </I18nProvider>
     )
-    const choice = await screen.findByTestId('live-auth-choice')
-    expect(choice.textContent).toBe('coder')
-    fireEvent.click(choice)
-    expect(updateConfig).toHaveBeenCalledWith(
-      { ...config, voice: { ...config.voice, gpt_live: { auth: 'api_key' } } },
-      { paths: ['voice.gpt_live.auth'] }
-    )
+    const picker = await fieldCombobox('voice.voice_chat_mode')
+    await waitFor(() => expect(picker.textContent).toContain('Auto : direct si prêt'))
+    fireEvent.pointerDown(picker, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    expect(await screen.findByRole('option', { name: 'Voice Chat (pas en direct)' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'GPT-Live' })).toBeTruthy()
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+  })
+
+  it('keeps live-engine access on the owning field and marks only its auth choice explicit', async () => {
+    const config = { voice: { voice_chat_mode: 'auto', gpt_live: { auth: 'auto' } }, display: { skin: 'mono' } }
+    getHermesConfigRecord.mockResolvedValue(config)
+    getHermesConfigSchema.mockResolvedValue({
+      fields: { 'voice.voice_chat_mode': { type: 'select', options: ['auto', 'gpt-live'] } }
+    })
+    renderVoiceSettings()
+    fireEvent.click(await screen.findByTestId('live-auth-choice'))
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith(
+      { voice: { gpt_live: { auth: 'api_key' } } }, 'default'
+    ))
+    expect(saveHermesConfig.mock.calls.at(-1)?.[0]).not.toHaveProperty('display')
   })
 
   // Radix Select calls scrollIntoView / pointer-capture APIs jsdom lacks.

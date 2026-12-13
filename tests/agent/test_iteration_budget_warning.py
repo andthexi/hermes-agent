@@ -33,7 +33,7 @@ def test_checkpoint_rearms_per_turn_without_changing_budget_or_durable_rows(
 ):
     from agent.turn_context import _reset_per_turn_agent_state
     from agent.turn_iteration_prep import prepare_iteration
-    from agent.tool_executor.execution import _flush_session_db_after_tool_progress
+    from agent.tool_executor import _flush_session_db_after_tool_progress
 
     agent = _agent(tmp_path, monkeypatch, "0.75")
     try:
