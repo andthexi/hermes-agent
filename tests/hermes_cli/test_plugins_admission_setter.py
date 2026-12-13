@@ -1,5 +1,6 @@
 """Publication failures through the command and real worker, not a fake sync."""
 import shutil
+import subprocess
 import sys
 
 import pytest
@@ -117,3 +118,48 @@ def test_core_conflict_names_the_plugin_and_keeps_selection(plugin_world, capsys
     assert "Plugin 'core-conflict-plugin' conflicts with" in printed and "plugin-core-dep" in printed
     assert {path: path.read_bytes() for path in watched if path.exists()} == before
     assert world.enabled() == []
+
+
+def test_shared_plugin_selection_admits_dependencies_through_real_worker(plugin_world):
+    import hermes_yaml as yaml
+    from pm import client
+    from pm.environments import venv_python
+    from pm.plugin_inputs import Selection
+
+    world = plugin_world
+    origin, sha = world.origin()
+    world.command("install", identifier=origin.as_uri(), ref=sha, no_enable=True, allow_removed=True)
+    preset = world.home / "plugins" / "preset"
+    preset.mkdir()
+    manifest = preset / "plugin.yaml"
+    declaration = {
+        "name": "preset", "config_defaults": {
+            "version": 1,
+            "values": {
+                "plugins": {"enabled": ["plugin-worker-proof"], "disabled": []},
+                "agent": {"reasoning_effort": "high"},
+            },
+            "merge": {"plugins.enabled": "append_unique", "plugins.disabled": "append_unique"},
+        },
+    }
+    manifest.write_text(yaml.safe_dump(declaration), encoding="utf-8")
+    (world.home / "config.yaml").write_text("plugins:\n  enabled: [preset]\n  disabled: []\n", encoding="utf-8")
+
+    client.sync_venv(explicit=True, plugins=Selection({
+        "home": str(world.home), "enabled": ["preset"], "disabled": [],
+    }))
+    world.imports()
+    assert world.enabled() == ["preset"]
+    declaration["config_defaults"]["values"]["plugins"]["disabled"] = ["plugin-worker-proof"]
+    manifest.write_text(yaml.safe_dump(declaration), encoding="utf-8")
+    client.sync_venv(explicit=True, plugins=Selection({
+        "home": str(world.home), "enabled": ["preset"], "disabled": [],
+    }))
+    assert yaml.safe_load((world.home / "config.yaml").read_text(encoding="utf-8"))["plugins"] == {
+        "enabled": ["preset"], "disabled": [],
+    }
+    result = subprocess.run([
+        str(venv_python(world.selected())), "-I", "-B", "-c",
+        "import importlib.util; assert importlib.util.find_spec('plugin_proof_dep') is None",
+    ], capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 0, result.stderr

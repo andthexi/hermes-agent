@@ -411,3 +411,47 @@ def test_an_unreadable_default_on_provider_fails_selection_closed(homes, broken)
             enabled_member_dirs()
     finally:
         victim.chmod(0o755)
+
+
+@pytest.mark.parametrize("shared_disabled", [[], ["target"]])
+def test_shared_plugin_selection_joins_pm_union_without_materializing(homes, shared_disabled):
+    import hermes_yaml as yaml
+    from pm.workspace import enabled_plugin_dirs
+
+    home, sibling = homes
+    preset = home / "plugins" / "preset"
+    target = home / "plugins" / "target"
+    preset.mkdir(parents=True)
+    target.mkdir()
+    (preset / "plugin.yaml").write_text(yaml.safe_dump({
+        "name": "preset", "version": "0.1.0", "config_defaults": {
+            "version": 1,
+            "values": {
+                "plugins": {"enabled": ["target"], "disabled": shared_disabled},
+                "agent": {"reasoning_effort": "high"},
+                "skills": {"external_dirs": ["shared-skills"]},
+            },
+            "merge": {
+                "plugins.enabled": "append_unique", "plugins.disabled": "append_unique",
+                "skills.external_dirs": "append_unique",
+            },
+        },
+    }), encoding="utf-8")
+    (target / "plugin.yaml").write_text(
+        "name: target\nversion: 0.1.0\npython_dependencies: [fixturedep>=1,<2]\n",
+        encoding="utf-8",
+    )
+    _write_config(home, ["preset"])
+    _write_config(sibling, ["sibling"])
+    before = (home / "config.yaml").read_bytes()
+
+    expected = ["preset"] if shared_disabled else ["preset", "target"]
+    assert pstate.enabled_plugins_ordered()[home / "plugins"] == expected
+    assert enabled_plugin_dirs() == ([preset] if shared_disabled else [preset, target])
+    assert enabled_plugin_dirs(proposed_home=home, enabled=["preset"], disabled=[]) == (
+        [preset] if shared_disabled else [preset, target]
+    )
+    assert enabled_plugin_dirs(proposed_home=home, enabled=["preset"], disabled=["target"]) == [preset]
+    raw = pstate.read_home_selection(home)
+    assert raw is not None and raw["plugins"]["enabled"] == ["preset"]
+    assert (home / "config.yaml").read_bytes() == before

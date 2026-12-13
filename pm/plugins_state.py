@@ -234,6 +234,19 @@ def enabled_selection(*, proposed_home=None, enabled=None, disabled=None, instal
             config = config or {}
             if proposed_home is not None and home.resolve() == Path(proposed_home).resolve():
                 config = {**config, "plugins": {"enabled": list(enabled or ()), "disabled": list(disabled or ())}}
+            from hermes_cli.config_plugin_defaults import compose_user_layer
+            from hermes_cli.plugins_config_defaults import collect_config_default_layers
+
+            try:
+                layers, _signature = collect_config_default_layers(home, config, {}, selection_only=True)
+            except ValueError as exc:
+                from hermes_cli.config_plugin_defaults import PluginDefaultsError
+
+                if isinstance(exc, PluginDefaultsError) and skip_invalid_secondary and home != homes[0]:
+                    LOG.warning("Skipping broken secondary profile %s during dependency verification: %s", home, exc)
+                    continue
+                raise ValueError(f"could not resolve plugin defaults: {home / 'plugins'}: {exc}") from exc
+            config = compose_user_layer(config, layers)
             selected = _enabled_from_config(config, home / "plugins", installing)
             provider = _provider_from_config(home, config, installing=installing)
             if provider and provider not in {name for name, _tree in selected}:

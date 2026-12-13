@@ -160,7 +160,7 @@ def test_unknown_roots_require_an_enabled_plugin_config_key_declaration():
     "block",
     [
         {"version": 2, "values": {}},
-        {"version": 1, "values": {"plugins": {"enabled": ["x"]}}},
+        {"version": 1, "values": {"plugins": {"isolation": "host"}}},
         {"version": 1, "values": {"agent": {"bad": object()}}},
         {"version": 1, "values": {"skills": {"external_dirs": "bad"}},
          "merge": {"skills.external_dirs": "append_unique"}},
@@ -170,3 +170,38 @@ def test_invalid_declarations_raise_value_free_diagnostics(block):
     with pytest.raises(PluginDefaultsError) as caught:
         parse_default_declaration("fixture", block)
     assert "fixture" in str(caught.value)
+
+
+@pytest.mark.parametrize("key", ["enabled", "disabled"])
+@pytest.mark.parametrize("raw_list, expected", [
+    ([], ["shared"]),
+    (["local", "shared", "local"], ["local", "shared"]),
+    (None, None),
+])
+def test_plugin_selection_lists_use_normal_append_unique_rules(key, raw_list, expected):
+    defaults = declaration(
+        {"plugins": {key: ["shared"]}}, {f"plugins.{key}": "append_unique"},
+    )
+    raw = {"plugins": {key: raw_list}}
+    before = copy.deepcopy(raw)
+
+    assert compose_user_layer(raw, [defaults])["plugins"][key] == expected
+    assert raw == before
+
+
+@pytest.mark.parametrize("key", ["enabled", "disabled"])
+@pytest.mark.parametrize("value", ["shared", [False], [1], {"name": "shared"}])
+def test_plugin_selection_defaults_require_lists_of_names(key, value):
+    with pytest.raises(PluginDefaultsError):
+        declaration({"plugins": {key: value}})
+
+
+@pytest.mark.parametrize("values", [
+    {"plugins": None}, {"plugins": []}, {"plugins": {"disabled": None}},
+    {"plugins": {"entries": {"fixture": {}}}},
+    {"plugins": {"enabled": ["target"], "host": {"launcher": []}}},
+    {"config_backend": "remote"}, {"deployment": "fixture"}, {"_config_version": 1},
+])
+def test_other_loading_controls_and_invalid_plugin_roots_remain_rejected(values):
+    with pytest.raises(PluginDefaultsError):
+        declaration(values)

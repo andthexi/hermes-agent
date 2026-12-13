@@ -21,9 +21,10 @@ logger = logging.getLogger(__name__)
 
 CONFIG_DEFAULTS_VERSION = 1
 _FORBIDDEN_PATHS = frozenset({
-    "plugins", "_config_version", "config_backend", "remote_config", "deployment",
+    "_config_version", "config_backend", "remote_config", "deployment",
     "deployment_id", "config_plane", "config_url", "config_token", "config_key",
 })
+_PLUGIN_SELECTION_PATHS = frozenset({("plugins", "enabled"), ("plugins", "disabled")})
 
 
 class PluginDefaultsError(ValueError):
@@ -200,8 +201,21 @@ def _validate_paths(
         for key, value in node.items():
             path = (*prefix, key)
             dotted = _escaped_path(path)
-            if ((not prefix and key in _FORBIDDEN_PATHS) or key == "_config_version"):
+            if (
+                (not prefix and key in _FORBIDDEN_PATHS)
+                or key == "_config_version"
+                or (path[0] == "plugins" and path != ("plugins",) and path not in _PLUGIN_SELECTION_PATHS)
+            ):
                 raise _fail(plugin, dotted, "config/plugin-loading controls cannot be defaulted")
+            if path in _PLUGIN_SELECTION_PATHS:
+                if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+                    raise _fail(plugin, dotted, "must be a list of plugin names")
+                continue
+            if path == ("plugins",):
+                if not isinstance(value, Mapping):
+                    raise _fail(plugin, dotted, "must be a mapping")
+                visit(value, path)
+                continue
             if not _known_schema_path(path, declared_paths):
                 raise _fail(plugin, dotted, "unknown Hermes config path")
             if not _matches_schema_value(value, _schema_value(path)):
@@ -223,8 +237,9 @@ def _get_path(mapping: Mapping[str, Any], parts: list[str]) -> tuple[bool, Any]:
 
 def parse_default_declaration(
     plugin_key: str, block: Any, *, known_config_paths: set[str] | frozenset[str] = frozenset(),
+    selection_only: bool = False,
 ) -> PluginDefaultDeclaration:
-    """Validate and detach one manifest ``config_defaults`` mapping."""
+    """Validate and detach defaults; ``selection_only`` keeps PM independent of application schemas."""
     if not isinstance(block, Mapping):
         raise _fail(plugin_key, "", "declaration must be a mapping")
     version = block.get("version")
@@ -233,6 +248,8 @@ def parse_default_declaration(
     raw_values = block.get("values")
     if not isinstance(raw_values, Mapping):
         raise _fail(plugin_key, "values", "must be a mapping")
+    if selection_only:
+        raw_values = {"plugins": raw_values["plugins"]} if "plugins" in raw_values else {}
     values = _validate_json_value(plugin_key, raw_values, "values", set())
     _validate_paths(plugin_key, values, set(known_config_paths))
     raw_merge = block.get("merge", {})
@@ -245,6 +262,8 @@ def parse_default_declaration(
         if mode != "append_unique":
             raise _fail(plugin_key, f"merge.{path}", "only the append_unique merge mode is supported")
         parts = _path_parts(path)
+        if selection_only and parts[0] != "plugins":
+            continue
         found, value = _get_path(values, parts)
         if not found or not isinstance(value, list):
             raise _fail(plugin_key, f"merge.{path}", "append_unique must refer to a list in this declaration")

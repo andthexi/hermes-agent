@@ -175,12 +175,14 @@ def _source_manifests(home: Path):
 
 def collect_config_default_layers(
     home: str | os.PathLike[str], raw_bootstrap: Mapping[str, Any], managed_bootstrap: Mapping[str, Any],
+    *, selection_only: bool = False,
 ) -> tuple[list[PluginDefaultDeclaration], str]:
     """Collect valid defaults from explicitly enabled winning manifests, bound to *home*.
 
     Discovery reads YAML only: provider/general plugin Python modules are never imported here. The
     signature binds declarations to the profile, the effective enable/disable lists, and the exact
-    winning manifest membership/content.
+    winning manifest membership/content. Selection defaults do not recursively add contributors;
+    ``selection_only`` projects the same seed manifests for PM without application-schema imports.
     """
     enabled, disabled = _effective_plugin_bootstrap(raw_bootstrap, managed_bootstrap)
     # No enabled plugin can contribute defaults. Keep idle watcher reads filesystem-free;
@@ -191,7 +193,7 @@ def collect_config_default_layers(
     bootstrap = json.dumps({
         "enabled": sorted(enabled), "disabled": sorted(disabled), "project_enabled": project_enabled,
     }, sort_keys=True, separators=(",", ":"))
-    home_key = str(home_path)
+    home_key = str(home_path) + ("\0selection" if selection_only else "")
     if not enabled:
         signature = hashlib.sha256((home_key + "\0" + bootstrap + "\0no-enabled-plugin").encode()).hexdigest()
         cached = _CACHE.get(home_key)
@@ -222,11 +224,18 @@ def collect_config_default_layers(
         if names & disabled or not names & enabled:
             continue
         if key in invalid_winners:
+            if selection_only:
+                from pm.plugin_declarations import read_native_manifest
+
+                if manifest.path:
+                    path = _manifest_file(Path(manifest.path))
+                    if path is not None:
+                        read_native_manifest(path)
             raise PluginDefaultsError(key, "manifest", "enabled plugin manifest could not be parsed")
         # Preserve existing source winner resolution and model-provider availability. This gate also
         # rejects removed plugin records and impossible legacy Relay registrations before defaults apply.
         from hermes_cli.plugins_discovery import gate_manifest
-        verdict = gate_manifest(manifest, disabled, enabled)
+        verdict = gate_manifest(manifest, disabled, enabled, plugins_dir=home_path / "plugins")
         if verdict.error and verdict.error != "disabled via config":
             if "removed" in verdict.error.lower() or "relay" in verdict.error.lower():
                 logger.warning("Plugin %s defaults are unavailable: %s", key, verdict.error)
@@ -247,7 +256,7 @@ def collect_config_default_layers(
         manifest = explicit.get(key)
         if manifest is not None:
             declarations.append(parse_default_declaration(
-                key, manifest.config_defaults, known_config_paths=known_config_paths))
+                key, manifest.config_defaults, known_config_paths=known_config_paths, selection_only=selection_only))
     with _CACHE_LOCK:
         _CACHE[home_key] = (signature, declarations)
     return list(declarations), signature

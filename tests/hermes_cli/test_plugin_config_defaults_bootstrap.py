@@ -421,3 +421,139 @@ def test_dependency_order_then_alphabetical_first_wins(tmp_path, monkeypatch):
     )
 
     assert [layer.plugin_key for layer in layers] == ["a-base", "b-middle", "z-dependent"]
+
+
+@pytest.mark.parametrize("raw_disabled, shared_disabled, expected_active", [
+    ([], [], True),
+    (["target"], [], False),
+    ([], ["target"], False),
+])
+def test_shared_plugin_selection_controls_native_loading_without_writes(
+    tmp_path, monkeypatch, raw_disabled, shared_disabled, expected_active,
+):
+    import hermes_yaml as yaml
+    from hermes_cli import config
+    from hermes_cli.config_effective import load_user_config_effective
+    from hermes_cli.plugins import PluginManager
+    from hermes_cli import plugins as plugins_api
+    from hermes_cli.plugins_discovery import _get_disabled_plugins, _get_enabled_plugins, gate_manifest
+    from hermes_cli.plugins_manifest import PluginManifest
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(plugins_config_defaults, "_BUNDLED_PLUGINS_DIR", tmp_path / "bundled")
+    preset = home / "plugins" / "preset"
+    target = home / "plugins" / "target"
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
+    monkeypatch.setattr(plugins_api, "get_bundled_plugins_dir", lambda: bundled)
+    preset.mkdir(parents=True)
+    target.mkdir()
+    (preset / "plugin.yaml").write_text(yaml.safe_dump({
+        "name": "preset", "version": "0.1.0", "config_defaults": {
+            "version": 1,
+            "values": {"plugins": {"enabled": ["target"], "disabled": shared_disabled}},
+            "merge": {"plugins.enabled": "append_unique", "plugins.disabled": "append_unique"},
+        },
+    }), encoding="utf-8")
+    (preset / "__init__.py").write_text("def register(ctx):\n    pass\n", encoding="utf-8")
+    (target / "plugin.yaml").write_text(yaml.safe_dump({
+        "name": "target", "version": "0.1.0", "config_defaults": {
+            "version": 1, "values": {"agent": {"reasoning_effort": "low"}},
+        },
+    }), encoding="utf-8")
+    (target / "__init__.py").write_text(
+        "def register(ctx):\n    ctx.register_system_prompt_section('target.loaded', 'Target loaded')\n",
+        encoding="utf-8",
+    )
+    path = home / "config.yaml"
+    path.write_text(yaml.safe_dump({
+        "plugins": {"enabled": ["preset", "local"], "disabled": raw_disabled},
+    }), encoding="utf-8")
+    before = path.read_bytes()
+
+    for effective in (config.load_config(), config.load_config_readonly(), load_user_config_effective(path)):
+        assert effective["plugins"]["enabled"] == ["preset", "local", "target"]
+        assert effective["plugins"]["disabled"] == list(dict.fromkeys(raw_disabled + shared_disabled))
+        assert (effective.get("agent") or {}).get("reasoning_effort") != "low"
+    manifest = PluginManifest(name="target", key="target", source="user", path=str(target))
+    verdict = gate_manifest(manifest, _get_disabled_plugins(), _get_enabled_plugins())
+    assert (verdict.action == "load") is expected_active
+    manager = PluginManager(scope_key=str(home))
+    manager.discover_and_load()
+    assert manager._plugins["target"].enabled is expected_active
+    if expected_active:
+        assert manager.render_system_prompt_sections({})[0].content == "Target loaded"
+    manager.unload()
+    assert path.read_bytes() == before
+
+
+def test_shared_plugin_lists_remain_inherited_after_unrelated_save(tmp_path, monkeypatch):
+    import hermes_yaml as yaml
+    from hermes_cli import config
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(plugins_config_defaults, "_BUNDLED_PLUGINS_DIR", tmp_path / "bundled")
+    preset = home / "plugins" / "preset"
+    preset.mkdir(parents=True)
+    manifest = preset / "plugin.yaml"
+    declaration = {
+        "name": "preset", "version": "0.1.0", "config_defaults": {
+            "version": 1, "values": {"plugins": {"enabled": ["target"], "disabled": ["parked"]}},
+            "merge": {"plugins.enabled": "append_unique", "plugins.disabled": "append_unique"},
+        },
+    }
+    manifest.write_text(yaml.safe_dump(declaration), encoding="utf-8")
+    path = home / "config.yaml"
+    path.write_text("plugins:\n  enabled: [preset]\n", encoding="utf-8")
+
+    effective = config.load_config()
+    effective["display"]["compact"] = True
+    config.save_config(effective)
+    raw = config.read_user_config_raw(path)
+    assert raw["plugins"] == {"enabled": ["preset"]}
+    declaration["config_defaults"]["values"]["plugins"] = {"enabled": ["replacement"], "disabled": []}
+    manifest.write_text(yaml.safe_dump(declaration), encoding="utf-8")
+    assert config.load_config()["plugins"]["enabled"] == ["preset", "replacement"]
+    assert config.load_config()["plugins"]["disabled"] == []
+
+    from hermes_cli import plugins_cmd
+
+    proposals = []
+    monkeypatch.setattr(plugins_cmd, "_admit_and_save_plugin_sets", lambda enabled, disabled, **kwargs: (
+        proposals.append((enabled, disabled))
+    ))
+    plugins_cmd._persist_plugin_selection(
+        ["replacement", "chosen"], {0, 1}, {"shared-disabled"}, {0}, expected_config="fixture-version",
+    )
+    assert proposals == [({"preset", "chosen"}, set())]
+
+
+def test_shared_selection_cache_is_profile_bound_and_managed_lists_win(tmp_path, monkeypatch):
+    import hermes_yaml as yaml
+    from hermes_cli.config_plugin_defaults import compose_user_layer
+
+    monkeypatch.setattr(plugins_config_defaults, "_BUNDLED_PLUGINS_DIR", tmp_path / "bundled")
+    homes = [tmp_path / "first", tmp_path / "second"]
+    for home, enabled, disabled in zip(homes, [["target"], ["other"]], [[], ["target"]]):
+        preset = home / "plugins" / "preset"
+        preset.mkdir(parents=True)
+        (preset / "plugin.yaml").write_text(yaml.safe_dump({
+            "name": "preset", "config_defaults": {
+                "version": 1, "values": {"plugins": {"enabled": enabled, "disabled": disabled}},
+                "merge": {"plugins.enabled": "append_unique", "plugins.disabled": "append_unique"},
+            },
+        }), encoding="utf-8")
+    raw = {"plugins": {"enabled": ["preset"]}}
+    for home, expected in zip([homes[0], homes[1], homes[0]], [
+        {"enabled": ["preset", "target"], "disabled": []},
+        {"enabled": ["preset", "other"], "disabled": ["target"]},
+        {"enabled": ["preset", "target"], "disabled": []},
+    ]):
+        layers, _ = collect_config_default_layers(home, raw, {})
+        assert compose_user_layer(raw, layers)["plugins"] == expected
+    layers, _ = collect_config_default_layers(homes[0], raw, {"plugins": {"enabled": [], "disabled": []}})
+    assert layers == []
