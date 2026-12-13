@@ -1251,42 +1251,10 @@ def _refuse_protected_env_from_sources(report, backend=None, environ_before=None
         f"from a secret source; remove the mapping. {outcome}")
 
 
-def _stage_source_owned_values_for_refresh(
-    environ_before: dict[str, str], source_writes: dict[str, tuple[str, str, str | None]],
-    active_sources: set[str], dotenv_names: set[str],
-) -> tuple[dict[str, str], set[str], dict[str, tuple[str, str, str | None]]]:
-    """Rebase unchanged source-owned values to their pre-source state for a fresh apply pass."""
-    staged = dict(environ_before)
-    remove: set[str] = set()
-    rebased: dict[str, tuple[str, str, str | None]] = {}
-    for name, (source, value, prior) in source_writes.items():
-        if source not in active_sources or name in dotenv_names or environ_before.get(name) != value:
-            continue
-        if prior is None:
-            staged.pop(name, None)
-            remove.add(name)
-        else:
-            staged[name] = prior
-        rebased[name] = (source, value, prior)
-    return staged, remove, rebased
-
-
-def _restore_failed_source_values(
-    staged: dict[str, str], remove: set[str], rebased: dict[str, tuple[str, str, str | None]], report,
-) -> None:
-    """Keep a prior value when its active source failed this refresh, as other source caches do."""
-    failed = {source.name for source in report.sources if not source.result.ok}
-    for name, (source, value, _prior) in rebased.items():
-        if source in failed and name not in report.provenance:
-            staged[name] = value
-            remove.discard(name)
-
-
-def _publish_staged_env(staged: dict, environ_before: dict, *, remove: set[str]) -> None:
-    """Publish fetched values and CAS-remove only values previously written by a source."""
-    for name in remove:
-        if name not in staged and os.environ.get(name) == environ_before.get(name):
-            os.environ.pop(name, None)
+def _publish_staged_env(staged: dict, environ_before: dict) -> None:
+    """Copy into ``os.environ`` exactly the names the sources set in *staged* (value differs from
+    *environ_before*). Sources only ever set names, so nothing is removed; a name nobody's source
+    touched is left alone even if another thread changed it meanwhile."""
     for name, value in staged.items():
         if environ_before.get(name) != value:
             os.environ[name] = value
@@ -1357,13 +1325,10 @@ def _apply_external_secret_sources(home_path: Path) -> None:
 
     backend_before = get_config_backend()
 
-    # A reset means re-fetch active sources, not treating their own last value as a shell override.
-    # Current dotenv/managed values remain in place; source-owned values are rebased before applying.
-    from agent.secret_scope import load_env_file
-    dotenv_names = set(load_env_file(home_path / ".env")) | set(_MANAGED_DOTENV_KEYS)
-    active_sources = set(active) if active is not None else set()
-    staged, remove, rebased = _stage_source_owned_values_for_refresh(
-        environ_before, _SECRET_SOURCE_WRITES_BY_HOME.get(home_key, {}), active_sources, dotenv_names)
+    # The sources write into a private staging copy, published only after the D32 check: written
+    # straight into os.environ, a forbidden plane URL or credential would be live for any request
+    # (the config poller, another thread's write) until the check reverted it.
+    staged = dict(environ_before)
     try:
         report = apply_all(cfg, home_path, environ=staged)
     except Exception:
@@ -1373,8 +1338,7 @@ def _apply_external_secret_sources(home_path: Path) -> None:
         _publish_live_source_values(home_key, home_path, {})
         return
     _refuse_protected_env_from_sources(report, backend_before, environ_before, env=staged)
-    _restore_failed_source_values(staged, remove, rebased, report)
-    _publish_staged_env(staged, environ_before, remove=remove)
+    _publish_staged_env(staged, environ_before)
 
     # A real fetch attempt happened (success OR error): mark the home so the 3-5 import-time calls per
     # startup don't re-fetch / re-print (error retries are opt-in via reset_secret_source_cache()).
@@ -1408,11 +1372,6 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = {
         n: values[n] for n, a in report.provenance.items() if a.authoritative and n in values}
 
-    _print_secret_source_report(report, cfg, home_key)
-
-
-def _print_secret_source_report(report, cfg: dict, home_key: str) -> None:
-    """Print sanitized status for the last secret-source pass."""
     for src in report.sources:
         if src.applied:
             print(f"  {src.label}: applied {len(src.applied)} "
