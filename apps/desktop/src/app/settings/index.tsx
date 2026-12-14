@@ -1,7 +1,7 @@
 import './global-overviews.css'
 
 import { useStore } from '@nanostores/react'
-import { type ComponentType, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef } from 'react'
+import { type ComponentType, type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
@@ -53,7 +53,7 @@ import { OverlayIconButton } from '../overlays/overlay-chrome'
 import { OverlayMain, OverlayNav, type OverlayNavGroup, OverlaySplitLayout } from '../overlays/overlay-split-layout'
 import { OverlayView } from '../overlays/overlay-view'
 import { PageHero, type PageHeroArt } from '../redesign/page-hero'
-import { COMMAND_CENTER_ROUTE } from '../routes'
+import { COMMAND_CENTER_ROUTE, SETTINGS_ROUTE } from '../routes'
 
 import { AboutSettings } from './about-settings'
 import { AppearanceSettings } from './appearance-settings'
@@ -279,108 +279,6 @@ function SettingsSearchButton() {
   )
 }
 
-interface SettingsPageContentProps {
-  activeConnectionId: string | null
-  activeView: SettingsViewId
-  importInputRef: RefObject<HTMLInputElement | null>
-  keysView: KeysView
-  onClose: SettingsPageProps['onClose']
-  onConfigSaved: SettingsPageProps['onConfigSaved']
-  onMainModelChanged: SettingsPageProps['onMainModelChanged']
-  plugins: ReturnType<typeof usePluginSettingsRoute>
-  providerView: ProviderView
-  scopeProfile: string
-  setProviderView: (view: ProviderView) => void
-  simplified: boolean
-  subpage?: string
-}
-
-function SettingsPageContent({
-  activeConnectionId,
-  activeView,
-  importInputRef,
-  keysView,
-  onClose,
-  onConfigSaved,
-  onMainModelChanged,
-  plugins,
-  providerView,
-  scopeProfile,
-  setProviderView,
-  simplified,
-  subpage
-}: SettingsPageContentProps) {
-  const SubpageView = SUBPAGE_VIEWS[activeView]
-  const RedesignSettingsPage = redesignPageFor(simplified, activeView)
-
-  if (SubpageView) {
-    return <SubpageView subpage={subpage} />
-  }
-
-  if (activeView.startsWith('config:')) {
-    return (
-      <ConfigSettings
-        activeSectionId={activeView.slice('config:'.length)}
-        importInputRef={importInputRef}
-        onConfigSaved={onConfigSaved}
-        onMainModelChanged={onMainModelChanged}
-        subpage={subpage}
-      />
-    )
-  }
-
-  if (activeView === 'providers') {
-    return (
-      <ProvidersSettings
-        key={scopeProfile}
-        onClose={onClose}
-        onConfigSaved={onConfigSaved}
-        onMainModelChanged={onMainModelChanged}
-        onViewChange={setProviderView}
-        showViewSwitcher={simplified}
-        view={providerView}
-      />
-    )
-  }
-
-  if (activeView === 'keys') {
-    return <KeysSettings view={keysView} />
-  }
-
-  if (activeView === 'billing') {
-    return <BillingSettings />
-  }
-
-  if (RedesignSettingsPage) {
-    return <RedesignSettingsPage />
-  }
-
-  if (activeView === 'web-access') {
-    return <WebAccessSettings />
-  }
-
-  if (activeView === 'plugins') {
-    return (
-      <PluginSettingsPane
-        entries={plugins.entries}
-        missing={plugins.missing}
-        onOpen={plugins.open}
-        pending={plugins.pending}
-        target={plugins.target}
-      />
-    )
-  }
-
-  if (activeView === 'vault') {
-    return <VaultSettings key={vaultOwnerKey(activeConnectionId, scopeProfile)} subpage={subpage} />
-  }
-
-  if (activeView === 'backup') {
-    return <BackupSettings key={vaultOwnerKey(activeConnectionId, scopeProfile)} />
-  }
-  return <SessionsSettings subpage={subpage} />
-}
-
 /** The Settings pages that carry a one-line description under their H1 (HADESK-387). */
 function settingsPageDescription(t: Translations, view: SettingsViewId, subpage: string | undefined) {
   if (view === 'providers') {
@@ -469,6 +367,17 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
   // Every `?tab=<section>` URL keeps rendering its detail page untouched.
   const requestedTab = new URLSearchParams(search).get('tab')
   const showsHome = showsSettingsHome(simplified, requestedTab)
+
+  const openAgentSettings = () => {
+    const query = new URLSearchParams({ agentProfile: scopeProfile, panel: 'settings' })
+
+    if (activeConnectionId) {
+      query.set('connection', activeConnectionId)
+    }
+
+    void navigate(`${SETTINGS_ROUTE}?${query}`)
+  }
+
   // MCP moved out of Settings into Capabilities. Keep old `/settings?tab=mcp`
   // deep links working — `useRouteEnumParam` would silently coerce the unknown
   // tab to the default view otherwise. (`tab=plugins` is live: Settings ▸
@@ -866,22 +775,51 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
     </>
   )
 
-  const activeSettingsContent = (
-    <SettingsPageContent
-      activeConnectionId={activeConnectionId}
-      activeView={activeView}
+  const SubpageView = SUBPAGE_VIEWS[activeView]
+  const RedesignSettingsPage = redesignPageFor(simplified, activeView)
+
+  const activeSettingsContent = SubpageView ? (
+    <SubpageView subpage={subpage} />
+  ) : activeView.startsWith('config:') ? (
+    <ConfigSettings
+      activeSectionId={activeView.slice('config:'.length)}
       importInputRef={importInputRef}
-      keysView={keysView}
+      onConfigSaved={onConfigSaved}
+      onMainModelChanged={onMainModelChanged}
+      subpage={subpage}
+    />
+  ) : activeView === 'providers' ? (
+    <ProvidersSettings
+      key={scopeProfile}
       onClose={onClose}
       onConfigSaved={onConfigSaved}
       onMainModelChanged={onMainModelChanged}
-      plugins={plugins}
-      providerView={providerView}
-      scopeProfile={scopeProfile}
-      setProviderView={setProviderView}
-      simplified={simplified}
-      subpage={subpage}
+      onViewChange={setProviderView}
+      showViewSwitcher={simplified}
+      view={providerView}
     />
+  ) : activeView === 'keys' ? (
+    <KeysSettings onViewChange={openKeysView} view={keysView} />
+  ) : activeView === 'billing' ? (
+    <BillingSettings />
+  ) : RedesignSettingsPage ? (
+    <RedesignSettingsPage />
+  ) : activeView === 'web-access' ? (
+    <WebAccessSettings />
+  ) : activeView === 'plugins' ? (
+    <PluginSettingsPane
+      entries={plugins.entries}
+      missing={plugins.missing}
+      onOpen={plugins.open}
+      pending={plugins.pending}
+      target={plugins.target}
+    />
+  ) : activeView === 'vault' ? (
+    <VaultSettings key={vaultOwnerKey(activeConnectionId, scopeProfile)} subpage={subpage} />
+  ) : activeView === 'backup' ? (
+    <BackupSettings key={vaultOwnerKey(activeConnectionId, scopeProfile)} />
+  ) : (
+    <SessionsSettings subpage={subpage} />
   )
 
   return (

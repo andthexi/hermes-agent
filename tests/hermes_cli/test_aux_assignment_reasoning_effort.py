@@ -14,7 +14,7 @@ from hermes_cli.web_server_config import _UNSET, _apply_aux_assignment_sync
 @pytest.fixture
 def saved(monkeypatch):
     store: dict = {}
-    monkeypatch.setattr("hermes_cli.config.save_config", lambda cfg, **kwargs: store.update(cfg))
+    monkeypatch.setattr("hermes_cli.config.save_config", lambda cfg: store.update(cfg))
     return store
 
 

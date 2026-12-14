@@ -100,7 +100,6 @@ _AUXILIARY_TASK_ENV = {
 #: the user and managed layers leave the key unset.
 _CLI_DEFAULTS: tuple[tuple[tuple[str, str], Any], ...] = (
     (("model", "provider"), "auto"),
-    (("agent", "reasoning_effort"), ""),
     (("display", "streaming"), True),  # the CLI streams replies token by token
     (("display", "cli_refresh_interval"), 0),  # no idle redraws fighting terminal auto-scroll
     (("openrouter", "min_coding_score"), None),
@@ -198,19 +197,16 @@ def load_cli_config() -> dict[str, Any]:
     """``load_config()`` (defaults, ~/.hermes/config.yaml, managed scope; ``--ignore-user-config``
     skips the file) with the CLI's own defaults, mirrored into env vars.
     """
-    from hermes_cli.config_backend import user_config_ignored
+    from collections.abc import Mapping
     from hermes_cli.config_store import ConfigLayer, ConfigStore
-    from hermes_cli import managed_scope
 
     store = ConfigStore.active()
     config = store.read(ConfigLayer.MERGED)
     user = store.read(ConfigLayer.EFFECTIVE)
     _apply_cli_defaults(config, user)
-    # Effective defaults do not authorize replacing launch-provided terminal values.
-    should_override = not user_config_ignored() and "terminal" in store.read(ConfigLayer.RAW)
-    if not should_override:
-        should_override = "terminal" in managed_scope.load_managed_config()
-    _mirror_config_to_env(config, user, should_override)
+    # Only a terminal section in a user/managed file this run reads may overwrite TERMINAL_*
+    # values already set (TERMINAL_CWD follows its own rule in _mirror_config_to_env).
+    _mirror_config_to_env(config, user, isinstance(user.get("terminal"), Mapping))
     return config
 
 

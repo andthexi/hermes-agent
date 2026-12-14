@@ -353,7 +353,7 @@ def _save_port(port: int) -> None:
     cfg = load_config()
     webapp = cfg.get("webapp")
     cfg["webapp"] = {**(webapp if isinstance(webapp, dict) else {}), "port": port}
-    save_config(cfg, preserve_keys={("webapp", "port")})
+    save_config(cfg)
 
 
 def _own_port(home: Path) -> Optional[object]:

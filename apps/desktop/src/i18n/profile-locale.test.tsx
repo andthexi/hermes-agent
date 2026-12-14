@@ -2,7 +2,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection } from '@/api/client'
-import { mergeConfigPatch } from '@/app/settings/helpers'
 import type { HermesApiRequest } from '@/global'
 import type { HermesConfigRecord } from '@/hermes'
 import { $gateway } from '@/store/gateway'
@@ -58,10 +57,9 @@ it('reads and persists the owning profile through A → B → A and restart', as
 
     if (request.method === 'PUT') {
       const body = request.body as { config: HermesConfigRecord; write_mode?: string }
-      // The real explicit-patch endpoint merges sparse authored fields into raw config.
-      expect(body.write_mode).toBe('explicit_patch')
-      expect(body.config).toEqual({ display: { language: 'ja' } })
-      configs[key] = mergeConfigPatch(configs[key], structuredClone(body.config))
+      expect(body.write_mode).toBeUndefined()
+      expect(body.config).toEqual({ display: { language: 'ja', skin: 'mono' } })
+      configs[key] = structuredClone(body.config)
 
       return { ok: true }
     }

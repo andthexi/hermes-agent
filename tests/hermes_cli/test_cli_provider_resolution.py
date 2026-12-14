@@ -667,7 +667,7 @@ def test_model_flow_custom_saves_verified_v1_base_url(monkeypatch):
         "hermes_cli.config.load_config",
         lambda: {"model": {"default": "", "provider": "custom", "base_url": ""}},
     )
-    monkeypatch.setattr("hermes_cli.config.save_config", lambda cfg, **_kwargs: None)
+    monkeypatch.setattr("hermes_cli.config.save_config", lambda cfg: None)
 
     # After the probe detects a single model ("llm"), the flow asks
     # "Use this model? [Y/n]:" — confirm with Enter, then context length,
@@ -704,7 +704,7 @@ def test_model_flow_custom_persists_selected_api_mode(monkeypatch):
     )
     saved_env = {}
     monkeypatch.setattr("hermes_cli.config.load_config", lambda: saved_cfg)
-    monkeypatch.setattr("hermes_cli.config.save_config", lambda cfg, **_kwargs: saved_cfg.update(cfg))
+    monkeypatch.setattr("hermes_cli.config.save_config", lambda cfg: saved_cfg.update(cfg))
     monkeypatch.setattr(
         "hermes_cli.config.save_env_value",
         lambda key, value: saved_env.__setitem__(key, value),

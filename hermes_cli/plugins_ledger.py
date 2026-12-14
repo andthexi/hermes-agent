@@ -69,6 +69,10 @@ class PluginRegistration:
 class PluginLedgerMixin:
     _hooks: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
+    _config_transform_modules: dict[str, Any]
+    _config_transform_manifests: dict[str, PluginManifest]
+    _predeclared_modules: dict[str, Any]
+    _running_plugin_host: Callable[[], Any]
 
     def _track_registration(
         self, manifest: PluginManifest, kind: str, key: str, release: Callable[[], None], *,
@@ -269,7 +273,8 @@ class PluginLedgerMixin:
         identity-conditional inverses. Returns ``True`` when anything was found."""
         unload_all = plugin is None
         if unload_all:
-            target_keys = set(self._ownership_ledger) | set(self._plugins)
+            target_keys = (set(self._ownership_ledger) | set(self._plugins)
+                           | set(self._config_transform_modules) | set(self._config_transform_manifests))
             registrations = list(self._registration_order)
         else:
             target_keys = self._unload_target_keys(self._resolve_plugin_key(plugin))
@@ -282,6 +287,14 @@ class PluginLedgerMixin:
                 r for key in target_keys for r in self._ownership_ledger.get(key, []) if r.persistent and r.active
             )
         found = bool(target_keys or registrations)
+        for key in target_keys:
+            if key in self._config_transform_manifests:
+                host = self._running_plugin_host()
+                if host is not None:
+                    host._unload(key)
+            self._config_transform_modules.pop(key, None)
+            self._config_transform_manifests.pop(key, None)
+            self._predeclared_modules.pop(key, None)
         self._dispose_registrations(registrations)
         self._forget_registrations(registrations)
         if unload_all:
@@ -293,9 +306,10 @@ class PluginLedgerMixin:
 
     def _unload_target_keys(self, requested: str) -> set[str]:
         """Resolve a targeted-unload request to canonical plugin keys (exact key, else by name)."""
-        if requested in self._ownership_ledger or requested in self._plugins:
+        if requested in self._ownership_ledger or requested in self._plugins or requested in self._config_transform_modules:
             return {requested}
-        return {key for key, loaded in self._plugins.items() if loaded.manifest.name == requested}
+        return ({key for key, loaded in self._plugins.items() if loaded.manifest.name == requested}
+                | {key for key, manifest in self._config_transform_manifests.items() if manifest.name == requested})
 
     def _reset_after_unload_all(self, registrations: list[PluginRegistration]) -> None:
         """Sweep pre-ledger global state and clear every manager-local container."""
@@ -331,7 +345,7 @@ class PluginLedgerMixin:
             self._plugin_commands, self._plugin_skills, self._automation_blueprints, self._portable_mcp_servers,
             self._portable_mcp_server_plugins, self._aux_tasks, self._system_prompt_sections, self._approval_transports,
             self._slack_action_handlers, self._predeclared_modules, self._predeclared_tools,
-            self._platform_handler_factories,
+            self._platform_handler_factories, self._config_transform_modules, self._config_transform_manifests,
         ):
             container.clear()
         self._context_engine = None

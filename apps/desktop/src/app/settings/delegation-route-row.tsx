@@ -36,7 +36,7 @@ export function DelegationRouteRow({
 }: {
   config: HermesConfigRecord
   scope?: ProfileScope
-  onConfigChange: (next: HermesConfigRecord, paths: string[]) => void
+  onConfigChange: (next: HermesConfigRecord) => void
 }) {
   const { t } = useI18n()
 
@@ -50,14 +50,7 @@ export function DelegationRouteRow({
         baseUrl={String(getNested(config, 'delegation.base_url') ?? '')}
         model={String(getNested(config, 'delegation.model') ?? '')}
         modelDescription={description}
-        onChange={route => onConfigChange(
-          applyDelegationRoute(config, route),
-          [
-            'delegation.model',
-            'delegation.provider',
-            ...(route.resetDirectEndpoint ? DIRECT_ENDPOINT_KEYS : [])
-          ]
-        )}
+        onChange={route => onConfigChange(applyDelegationRoute(config, route))}
         provider={String(getNested(config, 'delegation.provider') ?? '')}
         scope={scope}
       />

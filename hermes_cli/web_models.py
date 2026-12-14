@@ -17,8 +17,6 @@ UNSETTABLE_CONFIG_BLOCKS: tuple[tuple[str, ...], ...] = (("personalities",), ("a
 class ConfigUpdate(BaseModel):
     config: dict
     profile: Optional[str] = None
-    write_mode: Literal["explicit_patch"] | None = None
-    unset_paths: list[str] = Field(default_factory=list)
     # Keys to remove after the merge, each a path of segments (``["personalities", "poet"]``):
     # the deep merge can add and change entries but never drop one.
     unset: list[list[str]] = Field(default_factory=list)

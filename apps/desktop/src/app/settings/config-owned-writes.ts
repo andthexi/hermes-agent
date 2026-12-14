@@ -8,8 +8,8 @@ import type { HermesConfigRecord } from '@/types/hermes'
 
 import { hermesConfigCacheWriter, hermesConfigKey } from '../hooks/use-config-record'
 
-import { type ConfigDraftEdit, type ConfigSettingsDraft, importedOwnedWrites, withOwnedFrom, withWritten } from './config-draft'
-import { clearsEnabledToolsets, explicitConfigPaths, setNested } from './helpers'
+import { type ConfigSettingsDraft, importedOwnedWrites, withOwnedFrom, withWritten } from './config-draft'
+import { clearsEnabledToolsets, setNested } from './helpers'
 import { STT_TOOLSET_QUERY_PREFIX } from './stt-provider-field'
 
 interface OwnedConfigWritesDeps {
@@ -18,7 +18,7 @@ interface OwnedConfigWritesDeps {
   queryClient: QueryClient
   setConfig: (config: HermesConfigRecord) => void
   /** The page's ordinary edit (owned keys in *proposed* are ignored there). */
-  applyConfig: (proposed: HermesConfigRecord, edit?: ConfigDraftEdit) => void
+  applyConfig: (proposed: HermesConfigRecord) => void
   failedMessage: string
   wipeConfirmTitle: string
 }
@@ -84,9 +84,7 @@ export function ownedConfigWrites({
         pending.config = withWritten(pending.config, written)
         await queryClient.cancelQueries({ queryKey: hermesConfigKey(pending.writeScope), exact: true })
         hermesConfigCacheWriter(pending.writeScope)(pending.baseline)
-        if (draft.current === pending) {
-          setConfig(pending.config)
-        }
+        setConfig(pending.config)
 
         if (Object.keys(written).some(key => key.startsWith('stt.'))) {
           void queryClient.invalidateQueries({ queryKey: STT_TOOLSET_QUERY_PREFIX })
@@ -105,7 +103,6 @@ export function ownedConfigWrites({
 
   /** A plain save of just the owned keys *owned* (dotted key -> value; null: removed). */
   const runOwnedSave = (owned: Record<string, unknown>) => {
-    const writeScope = draft.current?.writeScope
     const entries = Object.entries(owned)
 
     const patch = entries.reduce(
@@ -116,7 +113,7 @@ export function ownedConfigWrites({
     const unset = entries.filter(([, value]) => value === null).map(([key]) => key.split('.'))
 
     return runBackendWrite(async () => {
-      const result = await saveHermesConfig(patch, writeScope, { unset })
+      const result = await saveHermesConfig(patch, draft.current?.writeScope, { unset })
 
       if (!result.ok) {
         throw new Error(failedMessage)
@@ -129,23 +126,21 @@ export function ownedConfigWrites({
   // The only place an owned key is read from a whole config: each owned key the imported file
   // contains is its own write, queued after any in flight (absent keys stay untouched); the rest
   // is an ordinary edit. An import the user cancels (it would clear Enabled Toolsets) writes neither.
-  const importConfig = (imported: HermesConfigRecord, onApplied?: () => void) => {
-    const targetDraft = draft.current
+  const importConfig = (imported: HermesConfigRecord) => {
     const apply = () => {
       const pending = draft.current
-      if (!pending || pending !== targetDraft) {
+
+      if (!pending) {
         return
       }
 
       const owned = importedOwnedWrites(pending, imported)
+
       if (Object.keys(owned).length > 0) {
         void runOwnedSave(owned).catch(err => notifyError(err, failedMessage))
       }
 
-      const plain = withOwnedFrom(imported, pending.config, pending.ownedKeys)
-      const paths = explicitConfigPaths(imported)
-      applyConfig(plain, { paths })
-      onApplied?.()
+      applyConfig(withOwnedFrom(imported, pending.config, pending.ownedKeys))
     }
 
     if (config && clearsEnabledToolsets(config, imported)) {

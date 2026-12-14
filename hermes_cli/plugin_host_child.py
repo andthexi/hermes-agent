@@ -173,6 +173,8 @@ class HostRuntime:
         self._lock = threading.Lock()
         self.unload_callbacks: dict[str, list[Callable[[], Any]]] = {}
         self.modules: dict[str, str] = {}
+        self.transform_modules: dict[str, Any] = {}
+        self.transform_lock = threading.RLock()
         self.loads: dict[str, Optional[int]] = {}  # plugin_key -> its current load, as Hermes numbered it
         self.asgi_apps: dict[str, _ApiCache] = {}
         self.profiles: dict[str, dict[str, Any]] = {}
@@ -325,9 +327,37 @@ class HostRuntime:
     def op_hello(self, _params: dict[str, Any]) -> dict[str, Any]:
         return {"protocol": PROTOCOL_VERSION, "pid": os.getpid(), "python": sys.version.split()[0]}
 
+    def op_transform_config(self, params: dict[str, Any]) -> dict[str, Any]:
+        from hermes_cli.config_transforms.runtime import invoke_transform
+
+        plugin_key = str(params["plugin_key"])
+        operation = str(params["operation"])
+        if operation not in {"load", "save"}:
+            raise ValueError("unknown config transform operation")
+        with self.transform_lock:
+            target = self.transform_modules.get(plugin_key)
+            if target is None:
+                target = _import_plugin(params)
+                if callable(target) and not isinstance(target, types.ModuleType):
+                    target = sys.modules.get(target.__module__)
+                if target is None:
+                    raise ImportError("plugin entry point has no module")
+                self.transform_modules[plugin_key] = target
+                self.modules[plugin_key] = target.__name__
+            name = f"transform_config_{operation}"
+            config = decode(params["config"], None)
+            if not hasattr(target, name):
+                return {"config": encode(config), "invoked": False}
+            if params.get("probe"):
+                return {"config": encode(config), "invoked": True}
+            result = invoke_transform(getattr(target, name), config, params["context"])
+            return {"config": encode(result), "invoked": True}
+
     def op_load(self, params: dict[str, Any]) -> dict[str, Any]:
         plugin_key = str(params["plugin_key"])
-        target = _import_plugin(params)
+        target = self.transform_modules.get(plugin_key)
+        if target is None:
+            target = _import_plugin(params)
         register = target if callable(target) and not isinstance(target, types.ModuleType) \
             else getattr(target, "register", None)
         if not callable(register):
@@ -538,6 +568,7 @@ class HostRuntime:
                 self.refs.pop(ref, None)
                 self.owners.pop(ref, None)
         self.loads.pop(plugin_key, None)
+        self.transform_modules.pop(plugin_key, None)
         module_name = self.modules.pop(plugin_key, "")
         if module_name:
             _evict_module_tree(module_name)
@@ -551,6 +582,7 @@ class HostRuntime:
 
 _HANDLERS: dict[str, Callable[[HostRuntime, dict[str, Any]], Any]] = {
     "hello": HostRuntime.op_hello, "load": HostRuntime.op_load, "load_instance": HostRuntime.op_load_instance,
+    "transform_config": HostRuntime.op_transform_config,
     "asgi": HostRuntime.op_asgi, "asgi_load": HostRuntime.op_asgi_load, "profile_call": HostRuntime.op_profile_call,
     "invoke": HostRuntime.op_invoke,
     "obj_invoke": HostRuntime.op_obj_invoke, "obj_getattr": HostRuntime.op_obj_getattr,

@@ -6,8 +6,7 @@ import { useSearchParams } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
-import type { ConfigFieldSchema } from '@/types/hermes'
-import type { HermesConfigRecord } from '@/types/hermes'
+import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
 import { useAgentSettingsLayoutCopy } from '../agent-settings/settings-layout-copy'
 import { PageCard } from '../redesign/page-section'
@@ -30,7 +29,7 @@ const MODE_ICONS: Record<(typeof APPROVAL_MODES)[number], string> = {
 interface PortalSafetyFieldsProps {
   config: HermesConfigRecord
   fields: [string, ConfigFieldSchema][]
-  onChange: (config: HermesConfigRecord, path: string) => void
+  onChange: (config: HermesConfigRecord) => void
   onManagePasswords: () => void
   advancedOpen: boolean
 }
@@ -64,7 +63,7 @@ export function PortalSafetyFields({
     <div className="scroll-mt-6" id={`setting-field-${key}`} key={key}>
       <ConfigField
         enumOptions={enumOptionsFor(key, configFieldValue(config, key), config)}
-        onChange={value => onChange(setConfigField(config, key, value), key)}
+        onChange={value => onChange(setConfigField(config, key, value))}
         schema={schema}
         schemaKey={key}
         value={configFieldValue(config, key)}
@@ -88,7 +87,7 @@ export function PortalSafetyFields({
                   checked={configFieldValue(config, 'approvals.mode') === mode}
                   className="portal-safety-radio"
                   name={groupName}
-                  onChange={() => onChange(setConfigField(config, 'approvals.mode', mode), 'approvals.mode')}
+                  onChange={() => onChange(setConfigField(config, 'approvals.mode', mode))}
                   type="radio"
                   value={mode}
                 />
@@ -142,7 +141,7 @@ export function PortalSafetySettings({
 }: {
   config: HermesConfigRecord
   fields?: [string, ConfigFieldSchema][]
-  onChange: (config: HermesConfigRecord, path: string) => void
+  onChange: (config: HermesConfigRecord) => void
   subpage?: string
   /** Global Settings' usage-stats switch: this one page carries it for every subpage. */
   usageStats?: boolean

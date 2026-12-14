@@ -2,8 +2,7 @@ import { foldPersonalityName } from '@/lib/personalities'
 import { asText, normalize } from '@/lib/text'
 import { LIVE_ENGINE_SIGN_IN } from '@/lib/voice-live'
 import { localShowReasoning } from '@/store/reasoning-disclosure'
-import type { ConfigFieldSchema } from '@/types/hermes'
-import type { HermesConfig, HermesConfigRecord, ToolsetInfo } from '@/types/hermes'
+import type { ConfigFieldSchema, HermesConfig, HermesConfigRecord, ToolsetInfo } from '@/types/hermes'
 
 import { BUILTIN_PERSONALITIES, ENUM_OPTIONS, PROVIDER_GROUPS, SECTIONS } from './constants'
 
@@ -74,32 +73,13 @@ function isSafePart(part: string): boolean {
 }
 
 function configPathParts(path: string): string[] {
-  const parts: string[] = []
-  let current = ''
-  for (let index = 0; index < path.length; index += 1) {
-    const char = path[index]
-    if (char === '\\' && path[index + 1] === '.') {
-      current += '.'
-      index += 1
-    } else if (char === '.') {
-      parts.push(current)
-      current = ''
-    } else {
-      current += char
-    }
-  }
-  parts.push(current)
+  const parts = path.split('.')
+
   if (!parts.every(isSafePart)) {
     throw new Error(`Unsafe config path: ${path}`)
   }
-  return parts
-}
 
-function formatConfigPath(parts: string[]): string {
-  if (!parts.every(isSafePart)) {
-    throw new Error('Unsafe config path')
-  }
-  return parts.map(part => part.replace(/\./g, '\\.')).join('.')
+  return parts
 }
 
 function safeSet(target: Record<string, unknown>, key: string, value: unknown): void {
@@ -149,63 +129,21 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
  * now-stale value. `PUT /api/config` deep-merges onto disk, so an omitted
  * key keeps whatever is currently there.
  */
-export function explicitConfigPatch(config: HermesConfigRecord, paths: Iterable<string>): HermesConfigRecord {
-  let patch: HermesConfigRecord = {}
-  for (const path of paths) {
-    const value = getNested(config, path)
-    if (value !== undefined) {
-      patch = setNested(patch, path, value)
-    }
-  }
-  return patch
-}
-
-export function mergeConfigPatch(base: HermesConfigRecord, patch: HermesConfigRecord): HermesConfigRecord {
-  const result = structuredClone(base)
-  for (const [key, value] of Object.entries(patch)) {
-    if (!isSafePart(key)) {
-      throw new Error(`Unsafe config key: ${key}`)
-    }
-    const oldValue = Object.prototype.hasOwnProperty.call(result, key) ? result[key] : undefined
-    const merged = isPlainObject(oldValue) && isPlainObject(value)
-      ? mergeConfigPatch(oldValue, value)
-      : structuredClone(value)
-    safeSet(result, key, merged)
-  }
-  return result
-}
-
-export function explicitConfigPaths(config: HermesConfigRecord): string[] {
-  const paths: string[] = []
-  const visit = (node: Record<string, unknown>, prefix: string[] = []) => {
-    for (const [key, value] of Object.entries(node)) {
-      const path = [...prefix, key]
-      if (isPlainObject(value) && Object.keys(value).length > 0) {
-        visit(value, path)
-      } else {
-        paths.push(formatConfigPath(path))
-      }
-    }
-  }
-  visit(config)
-  return paths
-}
-
 export function diffConfig(base: HermesConfigRecord, next: HermesConfigRecord): HermesConfigRecord {
   const patch: HermesConfigRecord = {}
 
   for (const key of Object.keys(next)) {
-    const baseValue = Object.prototype.hasOwnProperty.call(base, key) ? base[key] : undefined
+    const baseValue = base[key]
     const nextValue = next[key]
 
     if (isPlainObject(baseValue) && isPlainObject(nextValue)) {
       const nested = diffConfig(baseValue, nextValue)
 
       if (Object.keys(nested).length > 0) {
-        Object.defineProperty(patch, key, { value: nested, enumerable: true, configurable: true, writable: true })
+        patch[key] = nested
       }
     } else if (JSON.stringify(baseValue) !== JSON.stringify(nextValue)) {
-      Object.defineProperty(patch, key, { value: nextValue, enumerable: true, configurable: true, writable: true })
+      patch[key] = nextValue
     }
   }
 

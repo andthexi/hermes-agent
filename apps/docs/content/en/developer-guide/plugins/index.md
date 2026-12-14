@@ -56,6 +56,34 @@ Hermes already ships these for plugin authors:
 - **Make LLM calls:** use `ctx.llm`, which comes with host-owned credentials and a fail-closed trust gate. See [Plugin LLM Access](../plugin-llm-access.md).
 :::
 
+## Config transformers
+
+Ordinary Python plugins explicitly listed in the profile's `config.yaml` under `plugins.enabled` may expose optional synchronous module functions alongside `register(ctx)`:
+
+```python
+def transform_config_load(config, *, context):
+    config["label"] = context["profile"]
+    return config
+
+
+def transform_config_save(config, *, context):
+    return config
+```
+
+`context` contains only the owning native profile name: `{"profile": "default"}` or the named/custom profile identity. Directory plugins expose these functions in their existing `__init__.py`; the wrappers may lazy-import implementations. No manifest registration field is needed.
+
+Hermes selects candidates from the original raw profile's `plugins.enabled`, in listed order, with each winning plugin identity considered once. Native source/version/catalog/kind gates still apply. Each replacement dict feeds the next callback; changes to enable/disable lists affect only pending dispatch. Completed callbacks are never rolled back or rerun. Plugins added by a callback may register normally later, but their transformers do not join this pass. Save selects from the existing raw profile list before the edit, not the submitted activation list.
+
+Load callbacks preprocess the detached user layer before the ordinary full-loader built-in merge, normalization, env expansion and managed overlay. Effective-user reads keep their no-built-in behavior, root reads use the root profile, and early secret configuration uses the same dispatcher before external-source selection. Config reads do not themselves execute a configured secret command. Raw reads/export/write bases remain untransformed.
+
+Save callbacks preprocess the supplied config before the complete ordinary `save_config()` pipeline, including partial merge/rebase, normalization, env-template preservation, native default stripping governed by `strip_defaults`/`preserve_keys`, and persistence protections. The host does not interpret plugin default declarations, guarantee callback inversion, preserve activation roots after plugin stripping, or reconcile conflicting transformations. Raw/keyed/grouped writes and manual YAML edits do not run save transformers.
+
+Imports and transforms occur without calling `register(ctx)`. Import-free source screening avoids early imports/host starts for packages with no possible export for the requested operation; definitions, named reexports/assignments and conservative dynamic export signals retain the normal import-and-attribute lookup. Unreadable or unresolvable source is not treated as proof of absence. Later normal registration reuses the same profile-bound module, in-process or in the profile's plugin host under `plugins.isolation: host`; there is no in-process fallback. The original profile's managed-effective isolation policy is fixed for the whole pass; callback output can change future configuration but cannot move pending callbacks into the parent process. Native reload/unload resets the module lifecycle. Category providers, portable/manifest-only plugins and deferred platforms are outside the initial transformer surface. Safe/ignored config, frozen workers, discovery-suppressed and native updater/recovery bypass contexts skip early callbacks.
+
+A missing callback is skipped. A present callback must be callable and synchronously return a dict; `None`, another type or a coroutine is an error. Import/callback exceptions, including `SystemExit`, abort the operation with the plugin and operation identified; no partial output is cached or written and no silent untransformed fallback is substituted. Authors must avoid reentrant effective config reads/saves and keep early imports/callbacks bootstrap-safe and prompt. There is no dedicated transformer timeout or recursion guard; existing host/RPC limits remain.
+
+Hermes does not cache transformed outputs for profiles with applicable load callbacks. It retains raw parse caching/module reuse, and no-callback profiles retain native effective caching. Plugins own caching of external data and its invalidation; Python code changes require normal reload/restart.
+
 ## Portable Agent Plugins v1 packages
 
 Hermes can also install and load directory packages that target the Agent
@@ -821,44 +849,12 @@ this Hermes understands still loads with a warning.
 | `python_runtime` | str | `external` — the plugin manages its own interpreter/venv (sidecar pattern); Hermes installs nothing and leaves any `pyproject.toml` alone. |
 | `config_schema` | mapping | JSON-schema-ish description of keys under `plugins.entries.<id>.settings`: `api_url: {type: str, default: "", description: "...", required: false}`. Validated at load; mismatches log actionable warnings naming the key and expected type — never load failures. Types: `str`, `int`, `float`, `bool`, `list`, `dict` (plus JSON-schema aliases) and `secret`. Also drives the settings form in the Desktop Plugins tab — see [Settings form in the Desktop](#settings-form-in-the-desktop). |
 | `config_keys` | list | Dotted paths in Hermes' own config sections that your code reads (e.g. `memory.mem0`). Each path covers itself and everything below it, so `hermes config get/set` recognizes those keys instead of warning "not a recognized config key", but only while the plugin is active (enabled, or the selected `memory.provider`). A path must be at least two segments deep, and paths Hermes already defines are ignored, so a declaration never hides a typo elsewhere in the section. Settings for your plugin alone belong in `config_schema`; use this only for a core section your plugin reads. Portable `plugin.json` packages put it under `extensions."com.nousresearch.hermes".config_keys`. |
-| `config_defaults` | mapping | Optional versioned, declarative read-time config defaults; see [Manifest config defaults](#manifest-config-defaults). Values never execute plugin code and never write themselves into the user's YAML. |
 | `license` | str | SPDX-style license id (e.g. `MIT`). |
 | `homepage` | str | Project URL. |
 | `tags` | list of str | Free-form discovery tags (e.g. `[gateway, telegram]`). |
 | `provides_locales` | list | Language pack declaration: ids (`- pl`) or `{id, endonym, rtl}` mappings whose `locales/<id>[.tui\|.desktop].yaml` the loader registers automatically — see [Ship a language pack](#ship-a-language-pack). |
 | `requires_auth` | list of str | Providers whose sign-in the plugin uses through Hermes (today: `openai-codex`). Required by `credentialed_provider_request`; shown at install and in `hermes plugins show`. See [Use the user's Codex sign-in](#use-the-users-codex-sign-in-core-made-requests). |
 | `oauth` | list of mappings | OAuth clients the plugin uses through Hermes: `id`, `authorize_url`, `token_url`, `scopes`, `client_id_env`, optional `client_secret_env`, `hosts`, optional `authorize_params`, `scope_separator`, `redirect_port`, `redirect_path`, `redirect_host`. Signed in with `hermes auth add <plugin>:<id>`, used through `credentialed_provider_request`. See [Use your own OAuth client](#use-your-own-oauth-client-google-and-other-apis). |
-
-### Manifest config defaults
-
-`config_defaults` is an optional, data-only capability with its own version, independent of `manifest_version` and the native plugin API generation. It applies only when the winning manifest is explicitly named in the profile's `plugins.enabled`; `plugins.disabled` wins. A model-provider manifest is not enabled for defaults merely because provider discovery can register it. The loader reads manifests without importing plugin Python or resolving secret sources.
-
-```yaml
-config_defaults:
-  version: 1
-  values:
-    agent:
-      reasoning_effort: high
-    skills:
-      external_dirs:
-        - ~/.agents/skills
-  merge:
-    skills.external_dirs: append_unique
-```
-
-`values` is a nested mapping of JSON-compatible values. Hermes rejects malformed shapes, recursive YAML aliases, non-finite numbers, YAML date/time objects, non-string keys, and unknown config roots. Defaults may set `plugins.enabled` and `plugins.disabled` as lists of plugin names; every other `plugins` setting, `_config_version`, and config-backend/deployment selectors remain forbidden. Credential-shaped field names are allowed; plugin authors are responsible for secret hygiene. Environment references and the existing private secret-source loading remain available, including the `secrets.command.enabled`, `secrets.command.command`, and `secrets.command.override_existing` bootstrap settings.
-
-Shared plugin selection uses the ordinary list merge rules. Declare `plugins.enabled: append_unique` and `plugins.disabled: append_unique` under `merge` to preserve profile entries and append shared names with stable deduplication. The effective disabled list wins over the effective enabled list. These defaults neither install plugins nor persist inherited list entries into profile YAML. Native dependency admission includes the inherited selection when resolving the shared environment, including proposed profile selections.
-
-Contributor discovery remains a single pass over the raw/managed selection: only those explicitly enabled winning manifests contribute defaults. A plugin enabled through another plugin's defaults can load, but does not recursively contribute its own defaults until it is explicitly enabled in the profile. This avoids self-enablement cycles and keeps managed policy and explicit `null` authoritative.
-
-Ordinary leaves use deterministic **first contributor wins** order: dependency-first, alphabetical for ties. This is only config-default precedence; same-plugin source replacement is unchanged, and model-provider registry registration remains native last-writer-wins. For list fields, the default is replacement unless that declaration names `append_unique`. Each merge path must refer to a list in its declaration. The user layer remains first in the merged list, then compatible plugin entries in contributor order, with stable deduplication. An absent or empty raw list inherits; explicit `null` blocks plugin entries. For every type, an explicitly present user value—including `null`, `false`, `0`, `""`, `[]`, or a value equal to the plugin default—wins. A null/non-mapping ancestor is not rebuilt to inject a child.
-
-Plugin values are effective-read data, never writable YAML. `GET /api/config` is the effective view; `GET /api/config?include_defaults=false`, raw YAML editing, exports, and explicit-source writes operate on the user document. A whole-document REST `PUT` with active plugin defaults must carry `write_mode: explicit_patch` and only intentional raw edits; legacy ambiguous full-document writes are refused for those profiles. Reset/unset removes the user's source value so the current defaults show again. List editors use raw user additions, not an effective merged list. Managed values still win after user values.
-
-A malformed enabled declaration makes that profile's effective read fail with a plugin/path diagnostic; it is not replaced with a built-in value. The raw config editor and plugin-disable path remain available to recover, and other profiles continue independently. Manifest changes affect new reads/new conversations through profile-bound cache signatures; existing conversations keep their cached prompt/tool prefix. Workers with a frozen policy use their owner-provided snapshot and do not rediscover plugins or secrets.
-
-The public compatibility marker for provider plugins that require this capability is `hermes_cli.config_plugin_defaults.CONFIG_DEFAULTS_VERSION == 1`; no internal composition or discovery helper is part of the plugin API.
 
 ```yaml
 # plugin.yaml — manifest v2 example
