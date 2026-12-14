@@ -1893,22 +1893,32 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
     # See #31188.
     lkg = _LAST_EXPANDED_CONFIG_BY_PATH.get(path_key)
     fallback = "last-known-good"
-    if path_key not in _LAST_EXPANDED_CONFIG_BY_PATH:  # an empty load's tombstone falls to defaults, not backups
-        # Fresh process (CLI restart, `hermes config get`): nothing loaded yet in this process, so
-        # fall back to the newest byte-exact copy the last successful parse left in backups/config/.
-        # It holds the raw file (``${VAR}`` templates intact), so it goes through the same
-        # canonicalize -> expand -> managed-overlay pipeline as a normal load.
+    from hermes_cli.config_effective import _LAST_GOOD_USER_RAW
+    from hermes_cli.config_transforms import ConfigTransformPass
+    raw_good = _LAST_GOOD_USER_RAW.get(path_key) if lkg is not None else None
+    fresh_backup = path_key not in _LAST_EXPANDED_CONFIG_BY_PATH
+    if fresh_backup:
         from hermes_cli.config_backups import load_newest_good_backup
-        from hermes_cli.moa_config import apply_user_moa_presets
         raw_good = load_newest_good_backup(config_path)
-        if raw_good:  # a good copy that held no settings (``{}``) held no rules either (#165098)
-            raw_good["agent"] = section_mapping(raw_good, "agent")  # before the merge, as in a load (#144067)
+        fallback = "last-known-good-backup"
+    if raw_good:
+        candidate_pass = ConfigTransformPass(config_path.parent, raw_good)
+        has_callbacks = candidate_pass.has_callbacks("load")
+        if has_callbacks:
+            _LOAD_CONFIG_CACHE.pop(path_key, None)
+            raw_good, _ = candidate_pass.apply(raw_good, "load")
+            cache_sig = None
+        if fresh_backup or has_callbacks or lkg is None:
+            from hermes_cli.moa_config import apply_user_moa_presets
+            raw_good = copy.deepcopy(raw_good)
+            raw_good["agent"] = section_mapping(raw_good, "agent")
+            if "max_turns" in raw_good and raw_good["agent"].get("max_turns") is None:
+                raw_good["agent"]["max_turns"] = raw_good.pop("max_turns")
             merged_good = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), raw_good)
             apply_user_moa_presets(merged_good, raw_good)
             normalized = _canonicalize_config(merged_good)
-            expanded_good: dict[str, Any] = _expand_env_vars(normalized)  # type: ignore[assignment]
+            expanded_good = _expand_env_vars(normalized)
             lkg, _ = _merge_managed_overlay(expanded_good)
-            fallback = "last-known-good-backup"
     _warn_config_parse_failure(
         config_path, exc, fallback=fallback if lkg is not None else "defaults")
     if lkg is None:
@@ -1963,63 +1973,76 @@ def _usable_load_hit(path_key: str, cache_sig: Any, fail_closed: bool) -> Option
     return None if (hit is None or (fail_closed and isinstance(hit, FailedConfigRead))) else hit
 
 
+def _cached_load_transform_pass(config_path: Path):
+    from hermes_cli.config_transforms import ConfigTransformPass
+
+    if str(config_path) not in _LOAD_CONFIG_CACHE:
+        return None
+    user_sig, _cache_sig = _load_config_cache_sig(config_path)
+    raw = _raw_config_cache_hit(str(config_path), user_sig) if user_sig is not None else None
+    if raw is None:
+        return None
+    candidate = ConfigTransformPass(config_path.parent, raw)
+    return candidate if candidate.has_callbacks("load") else None
+
+
 @one_override_scope_per_read
 def _load_config_impl(
     *, want_deepcopy: bool, config_path: Optional[Path] = None,
     backup: bool = True, allow_backup: Optional[bool] = None, fail_closed: bool = False,
 ) -> dict[str, Any]:
-    from hermes_cli.config_plugin_defaults import (
-        PluginDefaultsError, cached_profile_config, load_plugin_user_config,
-    )
+    from hermes_cli.config_transforms import ConfigTransformError
+    from hermes_cli.config_transforms.runtime import bootstrap_config
+
     explicit = config_path is not None
-    write_backup = backup and (allow_backup is not False)
+    target_path = config_path if explicit else get_config_path()
+    bootstrap = bootstrap_config(target_path.parent)
+    if bootstrap is not None:
+        config = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), bootstrap)
+        return _merge_managed_overlay(_expand_env_vars(_canonicalize_config(config)))[0]
     if not explicit and (snapshot := _worker_config_snapshot()) is not None:
         return _deep_merge(copy.deepcopy(DEFAULT_CONFIG), snapshot)
     ignored = user_config_ignored()
-    target_path = config_path if explicit else get_config_path()
     path_key = f"{target_path}\0ignored" if ignored else str(target_path)
-    managed_bootstrap = managed_scope.load_managed_config() or {}
-    try:
-        hit = cached_profile_config(
-            str(target_path), target_path, target_path.parent, managed_bootstrap,
-            want_deepcopy=want_deepcopy, ignore_user_config=ignored,
-        )
-        if hit is not None and not fail_closed:
-            return hit
-    except PluginDefaultsError:
-        raise
-    except Exception:
-        pass  # the locked read owns error reporting and last-good recovery
+    transform_pass = None if ignored else _cached_load_transform_pass(target_path)
+    write_backup = backup and (allow_backup is not False)
+    if transform_pass is None and path_key in _LOAD_CONFIG_CACHE:
+        _, fast_sig = _load_config_cache_sig(target_path, ignore_user=ignored)
+        if (hit := _usable_load_hit(path_key, fast_sig, fail_closed)) is not None:
+            return copy.deepcopy(hit) if want_deepcopy else hit
 
     with _CONFIG_LOCK:
         if not explicit:
             ensure_hermes_home()
-        user_sig, base_cache_sig = _load_config_cache_sig(target_path, ignore_user=ignored)
-        config, user_config = copy.deepcopy(DEFAULT_CONFIG), {}
-        try:
-            config, user_config, cache_sig, cached = load_plugin_user_config(
-                target_path, path_key, user_sig, base_cache_sig, config,
-                ignored=ignored, backup=backup, write_backup=write_backup,
-                fail_closed=fail_closed, managed=managed_bootstrap,
-            )
-            if cached:
-                return copy.deepcopy(config) if want_deepcopy else config
-        except PluginDefaultsError:
-            raise
-        except Exception as exc:
-            if fail_closed:
+        user_sig, cache_sig = _load_config_cache_sig(target_path, ignore_user=ignored)
+        if transform_pass is not None:
+            cache_sig = None
+        if (hit := _usable_load_hit(path_key, cache_sig, fail_closed)) is not None:
+            return copy.deepcopy(hit) if want_deepcopy else hit
+        config, original_user_config = copy.deepcopy(DEFAULT_CONFIG), {}
+        if user_sig is not None:
+            try:
+                config, original_user_config, transformed = _merge_user_config_into(
+                    target_path, path_key, config, write_backup, user_sig=user_sig, backup=backup)
+                if transformed:
+                    cache_sig = None
+            except ConfigTransformError:
                 raise
-            lkg = _last_known_good_fallback(target_path, path_key, base_cache_sig if backup else None, exc)
-            if lkg is not None:
-                return copy.deepcopy(lkg) if want_deepcopy else lkg
-            fallback = FailedConfigRead(
-                _merge_managed_overlay(_expand_env_vars(_canonicalize_config(config)))[0], error=exc, fallback="defaults")
-            if base_cache_sig is not None and backup:
-                _LOAD_CONFIG_CACHE[path_key] = (*base_cache_sig, fallback, {})
-            return copy.deepcopy(fallback) if want_deepcopy else fallback
+            except Exception as exc:
+                if fail_closed:
+                    raise
+                logger.debug("Config read or postprocessing failed; attempting native recovery", exc_info=True)
+                lkg = _last_known_good_fallback(target_path, path_key, cache_sig if backup else None, exc)
+                if lkg is not None:
+                    return copy.deepcopy(lkg) if want_deepcopy else lkg
+                fallback = FailedConfigRead(
+                    _merge_managed_overlay(_expand_env_vars(_canonicalize_config(config)))[0], error=exc, fallback="defaults")
+                if cache_sig is not None and backup:
+                    _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, fallback, {})
+                return copy.deepcopy(fallback) if want_deepcopy else fallback
         normalized = _canonicalize_config(config)
         expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized))
-        has_user = bool(user_sig is not None and user_config)
+        has_user = bool(user_sig is not None and original_user_config)
         if backup:
             _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded) if has_user else None
         expanded = expanded if (has_user or ignored) else EmptyConfigRead(expanded)
@@ -2087,78 +2110,6 @@ def _strip_managed_keys_for_save(config: dict[str, Any]) -> dict[str, Any]:
     return config
 
 
-def _restore_unedited_plugin_defaults(
-    config: dict[str, Any], raw: dict[str, Any], explicit_paths: set[tuple[str, ...]], *,
-    home: Path, managed: dict[str, Any],
-) -> dict[str, Any]:
-    """Keep inherited manifest leaves out of saves unless their path was explicitly edited."""
-    if not isinstance(raw, dict):
-        return config
-    from hermes_cli.config_plugin_defaults import PluginDefaultsError
-    from hermes_cli.plugins_config_defaults import collect_config_default_layers
-
-    try:
-        normalized_raw = _normalize_root_model_keys(copy.deepcopy(raw))
-        layers, _signature = collect_config_default_layers(home, normalized_raw, managed)
-    except PluginDefaultsError:
-        return config
-
-    def walk(values: dict[str, Any], prefix: tuple[str, ...] = ()):
-        for key, value in values.items():
-            path = (*prefix, key)
-            if isinstance(value, dict):
-                yield from walk(value, path)
-            else:
-                yield path
-
-    for declaration in layers:
-        for path in walk(declaration.values):
-            if path in explicit_paths:
-                continue
-            dotted = ".".join(part.replace(".", "\\.") for part in path)
-            raw_block: tuple[int, Any] | None = None
-            for depth in range(1, len(path)):
-                ancestor = ".".join(part.replace(".", "\\.") for part in path[:depth])
-                ancestor_value = _get_nested(normalized_raw, ancestor)
-                if ancestor_value is not _MISSING and not isinstance(ancestor_value, dict):
-                    raw_block = (depth, ancestor_value)
-                    break
-            if raw_block is not None:
-                depth, ancestor_value = raw_block
-                ancestor_parts = path[:depth]
-                ancestor = ".".join(part.replace(".", "\\.") for part in ancestor_parts)
-                written_ancestor = _get_nested(config, ancestor)
-                if written_ancestor is _MISSING or not isinstance(written_ancestor, dict):
-                    continue
-                authored_below = any(intent[:depth] == ancestor_parts for intent in explicit_paths)
-                if authored_below:
-                    _unset_nested(config, dotted)
-                else:
-                    _set_nested(config, ancestor, copy.deepcopy(ancestor_value))
-                    if ancestor_parts == ("agent",) and "max_turns" in normalized_raw:
-                        config["max_turns"] = copy.deepcopy(normalized_raw["max_turns"])
-                continue
-
-            config_blocks_path = False
-            for depth in range(1, len(path) + 1):
-                written_path = ".".join(part.replace(".", "\\.") for part in path[:depth])
-                written_value = _get_nested(config, written_path)
-                if written_value is _MISSING:
-                    config_blocks_path = True
-                    break
-                if depth < len(path) and not isinstance(written_value, dict):
-                    config_blocks_path = True
-                    break
-            if config_blocks_path:
-                continue
-            source_value = _get_nested(normalized_raw, dotted)
-            if source_value is _MISSING:
-                _unset_nested(config, dotted)
-            else:
-                _set_nested(config, dotted, copy.deepcopy(source_value))
-    return config
-
-
 def _commented_sections_for_save(normalized: dict[str, Any]) -> Optional[str]:
     """Commented-out example blocks for features that are off/unconfigured."""
     parts = []
@@ -2173,12 +2124,14 @@ def _commented_sections_for_save(normalized: dict[str, Any]) -> Optional[str]:
 
 def save_config(
     config: dict[str, Any], *, strip_defaults: bool = True,
-    preserve_keys: Optional[set[tuple[str, ...]]] = None, merge_existing: bool = False):
+    preserve_keys: Optional[set[tuple[str, ...]]] = None, merge_existing: bool = False,
+    apply_transforms: bool = True):
     """Save configuration to ~/.hermes/config.yaml.
     Schema defaults are not written unless the user explicitly set them (the path exists in the
     raw config before normalisation), so config.yaml is never contaminated with defaults that
     would hide future default changes. ``merge_existing`` deep-merges the on-disk raw config
-    under *config* so partial callers cannot drop sections they omitted."""
+    under *config* so partial callers cannot drop sections they omitted.
+    ``apply_transforms=False`` retains this native pipeline without plugin preprocessing for raw writers."""
     with _CONFIG_LOCK:
         if is_managed():
             managed_error("save configuration")
@@ -2188,6 +2141,13 @@ def save_config(
         file_lock = _path_write_lock(config_path, "config") if supports_file_tooling() else nullcontext()
         with file_lock:
             _refuse_failed_read(config_path, config)
+            from hermes_cli.config_transforms import ConfigTransformPass
+            from hermes_cli.config_transforms.runtime import _bypassed
+            if apply_transforms and not _bypassed():
+                from hermes_cli.config_backend import keeping_read_base
+                raw_selection = keeping_read_base(lambda: require_readable_config_before_write(config_path))
+                config, _ = ConfigTransformPass(config_path.parent, raw_selection).apply(config, "save")
+                config = EmptyConfigRead.carry(source_config, config)
             config = _strip_managed_keys_for_save(config)
 
             ensure_hermes_home()
@@ -2196,14 +2156,8 @@ def save_config(
             _raw_for_paths = keeping_read_base(lambda: require_readable_config_before_write(config_path))
             from hermes_cli.config_worker_save import rebase_for_save  # frozen-worker writes + merge_existing
             config = rebase_for_save(config, _raw_for_paths, merge_existing)
-            normalized = _canonicalize_config(config)
+            normalized = current_normalized = _canonicalize_config(config)
             canonical_raw = _canonicalize_config(_raw_for_paths) if _raw_for_paths else {}
-            if _worker_config_snapshot() is None:
-                normalized = _restore_unedited_plugin_defaults(
-                    normalized, _raw_for_paths, set(preserve_keys or ()), home=get_hermes_home(),
-                    managed=managed_scope.load_managed_config() or {},
-                )
-            current_normalized = normalized
             if _raw_for_paths:
                 normalized = _preserve_env_ref_templates(
                     normalized, canonical_raw, _LAST_EXPANDED_CONFIG_BY_PATH.get(str(config_path)))
@@ -2221,6 +2175,8 @@ def save_config(
             _mark_empty_read_saved(source_config)
             _secure_file(config_path)
             _RAW_CONFIG_CACHE.pop(str(config_path), None)
+            from hermes_cli.config_effective import _LAST_GOOD_USER_RAW
+            _LAST_GOOD_USER_RAW[str(config_path)] = copy.deepcopy(normalized)
             _LAST_EXPANDED_CONFIG_BY_PATH[str(config_path)] = copy.deepcopy(current_normalized)
     from hermes_cli.observability.shared_metrics_disabled import record_config_saved
     record_config_saved(_raw_for_paths, current_normalized)

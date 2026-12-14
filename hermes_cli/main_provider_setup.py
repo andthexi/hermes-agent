@@ -161,11 +161,9 @@ def _save_aux_choice(task: str, *, provider: str, model: str = "", base_url: str
     cfg = load_config()
     if task == _DELEGATION_TASK_KEY:
         entry = _ensure_dict_section(cfg, "delegation")
-        prefix = ("delegation",)
         provider = "" if provider == "auto" else provider
     else:
         entry = _ensure_dict_section(_ensure_dict_section(cfg, "auxiliary"), task)
-        prefix = ("auxiliary", task)
     from hermes_cli.config_route_guard import clear_aux_credentials_on_route_change
     clear_aux_credentials_on_route_change(entry, provider, base_url)
     entry["provider"] = provider
@@ -173,11 +171,9 @@ def _save_aux_choice(task: str, *, provider: str, model: str = "", base_url: str
     entry["base_url"] = base_url or ""
     from hermes_cli.config_secret_refs import aux_api_key_env, secret_ref_for
     entry["api_key"] = secret_ref_for(aux_api_key_env(task), api_key or "")
-    fields = {"provider", "model", "base_url", "api_key"}
     if reasoning_effort is not None and _aux_task_takes_reasoning(task):
         entry["reasoning_effort"] = reasoning_effort
-        fields.add("reasoning_effort")
-    save_config(cfg, preserve_keys={(*prefix, field) for field in fields})
+    save_config(cfg)
 
 
 def _aux_task_takes_reasoning(task: str) -> bool:
@@ -204,17 +200,38 @@ def _prompt_aux_reasoning_effort(task: str, current: str) -> Optional[str]:
 
 
 def _reset_aux_to_auto() -> int:
-    """Remove raw auxiliary route overrides so remaining defaults become effective again."""
-    from hermes_cli.config import _unset_nested, read_raw_config, save_config
+    """Reset every known aux task (built-in + plugin) back to auto/empty. Returns number reset."""
+    from hermes_cli.config import load_config, save_config
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    defaults = DEFAULT_CONFIG.get("auxiliary") or {}
 
-    cfg = read_raw_config()
-    prefixes = [("auxiliary", task) for task, _name, _desc in _all_aux_tasks()]
-    prefixes.append(("delegation",))
-    fields = ("provider", "model", "base_url", "api_key", "key_env", "api_key_env", "api_mode", "reasoning_effort")
-    count = 0
-    for prefix in prefixes:
-        for field in fields:
-            count += _unset_nested(cfg, ".".join((*prefix, field)))
+    def _clear(entry: dict, auto: str, task: str = "") -> bool:
+        # Only the routing fields; timeout/download_timeout (aux) and max_concurrent_children
+        # etc. (delegation) are user-tuned and preserved. *auto* is the reset provider value
+        # ("auto" for aux tasks, "" for delegation); anything else counts as a change.
+        changed = False
+        if entry.get("provider") not in {None, "", auto}:
+            entry["provider"] = auto
+            changed = True
+        # The reset route's key pointers must not wait in the block for the next provider pick,
+        # which would hand them to that provider (#141832). api_key is reset with the fields below.
+        for field in ("key_env", "api_key_env", "api_mode"):
+            if entry.pop(field, None):
+                changed = True
+        for field in ("model", "base_url", "api_key", "reasoning_effort"):
+            # Reset = the shipped default: "" everywhere except a slot that ships one (voice_chat: none).
+            default = str((defaults.get(task) or {}).get(field) or "") if isinstance(defaults.get(task), dict) else ""
+            if (entry.get(field) or entry.get(field) is False or default) and entry.get(field) != default:
+                entry[field] = default
+                changed = True
+        return changed
+
+    cfg = load_config()
+    aux = _ensure_dict_section(cfg, "auxiliary")
+    count = sum(_clear(_ensure_dict_section(aux, task), "auto", task) for task, _name, _desc in _all_aux_tasks())
+    dele = cfg.get("delegation")
+    if isinstance(dele, dict):
+        count += _clear(dele, "")
     save_config(cfg)
     return count
 

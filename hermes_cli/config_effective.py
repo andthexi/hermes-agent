@@ -1,4 +1,4 @@
-"""Effective user config: raw YAML + plugin defaults + managed overlay + ``${VAR}``, no built-in defaults.
+"""The effective USER config: config.yaml + managed overlay + ``${VAR}`` expansion, no defaults.
 
 ``load_config()`` merges ``DEFAULT_CONFIG`` first, which is wrong for readers that treat a
 missing key as "unset" (the gateway's presence-sensitive env bridge, ``cfg == {}`` sentinels,
@@ -21,6 +21,7 @@ managed service), live there only, and a named profile's copy may be stale or an
 from __future__ import annotations
 
 import copy
+import logging
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -32,10 +33,12 @@ from hermes_cli.config_backend import (
 from hermes_cli.config_env_refs import env_snapshot_current, one_override_scope_per_read
 from hermes_cli.config_read_errors import FailedConfigRead, _warn_config_parse_failure, section_mapping
 
+logger = logging.getLogger(__name__)
+
 # path -> raw user mapping from the last successful parse in this process; served (through the
 # normal pipeline) when the file is later found mid-edit as broken YAML.
 _LAST_GOOD_USER_RAW: dict[str, dict[str, Any]] = {}
-# path -> (*user_signature, *managed_signature, plugin_signature, effective, env_snapshot, root_is_mapping);
+# path -> (*user_signature, *managed_signature, effective, env_snapshot, root_is_mapping);
 # see utils.file_signature.
 _EFFECTIVE_CACHE: dict[str, tuple[Any, ...]] = {}
 # path -> (failed_file_signature, recovered_raw); caches parse-failure recovery for
@@ -91,19 +94,8 @@ def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool)
     Same publication contract as ``_load_config_impl``: entries are replaced as whole tuples, so a
     warm read never waits behind another profile's rebuild or a save (#142145). A strict read of a
     root not yet checked as a mapping returns ``None`` so the locked path re-checks it."""
-    user_sig, source_cache_sig = _config._load_config_cache_sig(config_path)
-    if source_cache_sig is None:
+    if path_key not in _EFFECTIVE_CACHE or not (cache_sig := _config._load_config_cache_sig(config_path)[1]):
         return None
-    raw = _config._raw_config_cache_hit(path_key, user_sig) if user_sig is not None else {}
-    if user_sig is not None and raw is None:
-        # Read through the locked path so parse errors retain last-good and strict handling.
-        return None
-    managed = managed_scope.load_managed_config()
-    from hermes_cli.plugins_config_defaults import collect_config_default_layers
-
-    normalized = _config._normalize_root_model_keys(copy.deepcopy(raw or {}))
-    _layers, plugin_signature = collect_config_default_layers(config_path.parent, normalized, managed or {})
-    cache_sig = (*source_cache_sig, plugin_signature)
     if (hit := _effective_cache_hit(path_key, cache_sig)) is None:
         return None
     effective, _, root_is_mapping = hit
@@ -143,29 +135,32 @@ def _recover_user_raw(
     return copy.deepcopy(raw) if want_deepcopy else raw
 
 
-def _locked_effective_hit(
-    config_path: Path, path_key: str, user_sig, source_cache_sig, fail_closed: bool, backup: bool,
-) -> Optional[dict[str, Any]]:
-    """Check the plugin-aware effective cache under the config lock, validating strict roots."""
-    managed = managed_scope.load_managed_config()
-    raw = _config._raw_config_cache_hit(path_key, user_sig) if user_sig is not None else {}
-    if user_sig is not None and raw is None:
-        return None
-    from hermes_cli.plugins_config_defaults import collect_config_default_layers
+def _load_transform_pass(config_path: Path, raw: dict[str, Any]):
+    from hermes_cli.config_transforms import ConfigTransformPass
 
-    normalized = _config._normalize_root_model_keys(copy.deepcopy(raw or {}))
-    _layers, plugin_signature = collect_config_default_layers(config_path.parent, normalized, managed or {})
-    cache_sig = (*source_cache_sig, plugin_signature) if source_cache_sig is not None else None
-    if cache_sig is None or (hit := _effective_cache_hit(path_key, cache_sig)) is None:
+    candidate = ConfigTransformPass(config_path.parent, raw)
+    return candidate if candidate.has_callbacks("load") else None
+
+
+def _probe_load_transform_pass(config_path: Path):
+    from hermes_cli.config_backend import keeping_read_base, read_config_doc_readonly
+
+    try:
+        raw = keeping_read_base(lambda: read_config_doc_readonly(config_path)) or {}
+    except Exception:
+        logger.debug("Raw transformer selection unavailable; main reader will recover", exc_info=True)
         return None
-    effective, env_snapshot, root_is_mapping = hit
-    if fail_closed and root_is_mapping is not True:
-        loaded = read_config_doc(config_path)
-        if loaded is not None and not isinstance(loaded, dict):
-            raise TypeError("config.yaml root is not a mapping")
-        if backup:
-            _EFFECTIVE_CACHE[path_key] = (*cache_sig, effective, env_snapshot, True)
-    return copy.deepcopy(effective)
+    return _load_transform_pass(config_path, raw if isinstance(raw, dict) else {})
+
+
+def _check_effective_root(config_path: Path, fail_closed: bool,
+                          root_is_mapping: Optional[bool]) -> Optional[bool]:
+    if not fail_closed or root_is_mapping is True:
+        return root_is_mapping
+    loaded = read_config_doc(config_path)
+    if loaded is not None and not isinstance(loaded, dict):
+        raise TypeError("config.yaml root is not a mapping")
+    return True
 
 
 @one_override_scope_per_read
@@ -176,7 +171,6 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
     here, so ``{}`` sentinels and presence-sensitive bridges keep working. An absent file is an
     empty user layer (the managed layer still applies). Returns a fresh deepcopy.
 
-    Plugin values are composed beneath explicitly present user values and managed policy.
     Broken YAML: ``fail_closed=True`` raises the parse error, including a non-mapping YAML root
     (for callers that keep their own last-good state); otherwise the last successfully parsed
     user file — in-process first, then
@@ -188,6 +182,12 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
     caches untouched, so a caller that may only read never suppresses a later default read's backup."""
     from agent.safe_worker_policy import worker_config_snapshot
 
+    # A frozen-policy worker is detached from the profile's files: the owner-supplied
+    # snapshot IS the user layer (same seam load_config / read_raw_config honour).
+    from hermes_cli.config_transforms.runtime import bootstrap_config
+    bootstrap = bootstrap_config(config_path.parent if config_path is not None else None)
+    if bootstrap is not None:
+        return _effective(bootstrap)
     snapshot = worker_config_snapshot()
     if snapshot is not None:
         return _effective(snapshot)
@@ -196,19 +196,25 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
     if config_path is None:
         config_path = _config.get_config_path()
     path_key = str(config_path)
-    if (warm := _unlocked_effective_hit(config_path, path_key, fail_closed)) is not None:
+    transform_pass = _probe_load_transform_pass(config_path)
+    if transform_pass is None and (warm := _unlocked_effective_hit(config_path, path_key, fail_closed)) is not None:
         return warm
     with _config._CONFIG_LOCK:
-        user_sig, source_cache_sig = _config._load_config_cache_sig(config_path)
-        if (hit := _locked_effective_hit(
-            config_path, path_key, user_sig, source_cache_sig, fail_closed, backup
-        )) is not None:
-            return hit
+        user_sig, cache_sig = _config._load_config_cache_sig(config_path)
+        if transform_pass is not None:
+            cache_sig = None
+        if cache_sig is not None and (hit := _effective_cache_hit(path_key, cache_sig)) is not None:
+            effective, env_snapshot, root_is_mapping = hit
+            checked_root = _check_effective_root(config_path, fail_closed, root_is_mapping)
+            if checked_root is not root_is_mapping and backup:
+                _EFFECTIVE_CACHE[path_key] = (*cache_sig, effective, env_snapshot, checked_root)
+            return copy.deepcopy(effective)
 
         raw: dict[str, Any] = {}
         recovered = False
         root_is_mapping: Optional[bool] = True if user_sig is None else None
         raw_hit = _config._raw_config_cache_hit(path_key, user_sig) if user_sig is not None else None
+        read_failure = None
         if raw_hit is not None:
             raw = copy.deepcopy(raw_hit)  # one parse per process, shared with read_raw_config()
             if backup:
@@ -220,6 +226,7 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
                 if fail_closed:
                     raise
                 raw, recovered = _recover_user_raw(config_path, path_key, exc), True
+                read_failure = exc
             else:
                 root_is_mapping = loaded is None or isinstance(loaded, dict)
                 if fail_closed and not root_is_mapping:
@@ -227,32 +234,22 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
                 raw = loaded if isinstance(loaded, dict) else {}
                 _record_parsed_user_raw(config_path, path_key, user_sig, raw, backup, allow_backup=allow_backup)
 
-        if fail_closed and root_is_mapping is None:
-            # Raw-config cache hits contain only normalized dicts, not the root shape.
-            # Validate before the plugin-aware effective cache can return a non-strict result.
-            loaded = read_config_doc(config_path)
-            if loaded is not None and not isinstance(loaded, dict):
-                raise TypeError("config.yaml root is not a mapping")
-            root_is_mapping = True
-
+        root_is_mapping = _check_effective_root(config_path, fail_closed, root_is_mapping)
+        if recovered:
+            transform_pass = _load_transform_pass(config_path, raw)
+        if transform_pass is not None:
+            cache_sig = None
+            raw, _ = transform_pass.apply(raw, "load")
+        env_snapshot = _config._env_ref_snapshot(raw)
         managed = managed_scope.load_managed_config()
-        normalized = _config._normalize_root_model_keys(copy.deepcopy(raw))
-        from hermes_cli.config_plugin_defaults import compose_user_layer
-        from hermes_cli.plugins_config_defaults import collect_config_default_layers
-
-        layers, plugin_signature = collect_config_default_layers(config_path.parent, normalized, managed or {})
-        plugin_user = compose_user_layer(normalized, layers)
-        cache_sig = (*source_cache_sig, plugin_signature) if source_cache_sig is not None else None
-        if cache_sig is not None and (hit := _effective_cache_hit(path_key, cache_sig)) is not None:
-            effective, _, cached_root_mapping = hit
-            if not fail_closed or cached_root_mapping is True:
-                return copy.deepcopy(effective)
-
-        env_snapshot = _config._env_ref_snapshot(plugin_user)
         if managed:
             _config._env_ref_snapshot(managed, env_snapshot)
-        effective = _effective(plugin_user)
+        effective = _effective(raw)
+        # A ``backup=False`` read leaves the shared caches untouched so a later default read of
+        # the active home still writes its last-good copy.
         _store_effective_cache(path_key, cache_sig, effective, env_snapshot, root_is_mapping, recovered, backup)
+        if read_failure is not None and transform_pass is not None:
+            return FailedConfigRead(effective, error=read_failure)
         return effective
 
 

@@ -322,7 +322,7 @@ def _set_runtime_enabled(enabled: bool) -> dict:
     with CONFIG_MUTATION_LOCK:
         config = config_mod.load_config()
         config.setdefault("local_runtime", {})["enabled"] = enabled
-        config_mod.save_config(config, preserve_keys={("local_runtime", "enabled")})
+        config_mod.save_config(config)
     return config
 
 

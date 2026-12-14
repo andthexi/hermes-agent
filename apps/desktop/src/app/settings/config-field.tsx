@@ -33,7 +33,6 @@ export interface ConfigFieldProps {
   descriptionOverride?: string
   /** Page-specific title (agent settings name rows as the Figma page draws them). */
   labelOverride?: string
-  placeholder?: string
 }
 
 export function parseListFieldDraft(raw: string): string[] {
@@ -63,8 +62,7 @@ export function ConfigField({
   onChange,
   descriptionExtra,
   descriptionOverride,
-  labelOverride,
-  placeholder
+  labelOverride
 }: ConfigFieldProps) {
   const { t } = useI18n()
   const value = fieldDisplayValue(schemaKey, storedValue)
@@ -97,15 +95,13 @@ export function ConfigField({
       ? rawDescription
       : undefined
 
-  const mergeDescription = schema.plugin_default ? schema.merge_description : undefined
-  const fullDescription = [description, mergeDescription].filter(Boolean).join(' ')
   const descriptionNode: ReactNode = descriptionExtra ? (
     <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
-      {fullDescription}
+      {description}
       {descriptionExtra}
     </span>
   ) : (
-    fullDescription || undefined
+    description
   )
 
   // Every config row is addressable by its canonical schema key, so a tour can
@@ -220,7 +216,7 @@ export function ConfigField({
   }
 
   if (schema.type === 'list') {
-    return row(<ListField disabled={disabled} onChange={onChange} placeholder={placeholder ?? c.commaSeparated} value={value} />)
+    return row(<ListField onChange={onChange} placeholder={c.commaSeparated} value={value} />)
   }
 
   if (typeof value === 'object' && value !== null) {
@@ -265,13 +261,11 @@ export function ConfigField({
 function ListField({
   value,
   onChange,
-  placeholder,
-  disabled
+  placeholder
 }: {
   value: unknown
   onChange: (value: unknown) => void
   placeholder: string
-  disabled?: boolean
 }) {
   const normalizedValue = Array.isArray(value) ? value.join(', ') : String(value ?? '')
   const [draft, setDraft] = useState(normalizedValue)
@@ -284,9 +278,6 @@ function ListField({
   }, [normalizedValue])
 
   const commitDraft = () => {
-    if (disabled) {
-      return
-    }
     const parsed = parseListFieldDraft(draft)
     setDraft(parsed.join(', '))
     onChange(parsed)
@@ -295,7 +286,6 @@ function ListField({
   return (
     <Input
       className={CONTROL_TEXT}
-      disabled={disabled}
       onBlur={() => {
         focusedRef.current = false
         commitDraft()

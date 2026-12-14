@@ -56,8 +56,9 @@ class OnReadError(str, Enum):
 
 
 def _merge_user_config_into(
-    target_path: Path, path_key: str, config: dict[str, Any], write_backup: bool,
-) -> tuple[dict[str, Any], dict[str, Any]]:
+    target_path: Path, path_key: str, config: dict[str, Any], write_backup: bool, *,
+    user_sig: tuple[Any, ...], backup: bool = True,
+) -> tuple[dict[str, Any], dict[str, Any], bool]:
     from hermes_cli import config as _config
     from hermes_cli.config_backend import read_config_doc
     from hermes_cli.config_read_errors import _CONFIG_PARSE_FAILURES, section_mapping
@@ -66,7 +67,14 @@ def _merge_user_config_into(
     loaded_doc = read_config_doc(target_path)
     if loaded_doc is not None and not isinstance(loaded_doc, dict):
         raise TypeError(f"top-level YAML must be a mapping, got {type(loaded_doc).__name__}")
-    user_config = loaded_doc or {}
+    original_user_config = loaded_doc or {}
+    from hermes_cli.config_transforms import ConfigTransformPass
+    candidate = ConfigTransformPass(target_path.parent, original_user_config)
+    user_config, transformed = candidate.apply(copy.deepcopy(original_user_config), "load")
+    if backup:
+        from hermes_cli.config_effective import _LAST_GOOD_USER_RAW
+        _config._raw_config_cache_store(str(target_path), user_sig, copy.deepcopy(original_user_config))
+        _LAST_GOOD_USER_RAW[str(target_path)] = copy.deepcopy(original_user_config)
     _CONFIG_PARSE_FAILURES.pop(path_key, None)
     if "agent" in user_config or "max_turns" in user_config:  # non-mapping `agent:` -> defaults (#144067)
         agent_user = user_config["agent"] = section_mapping(user_config, "agent")
@@ -78,7 +86,7 @@ def _merge_user_config_into(
     if write_backup:
         from hermes_cli.config_backups import backup_config
         backup_config(target_path, "good")
-    return config, user_config
+    return config, original_user_config, transformed
 
 
 def _evict_caches(path_key: Optional[str], *, keep_lkg: bool = False) -> None:

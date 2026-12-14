@@ -6,11 +6,10 @@ import {
   peekConfigReadOrigin,
   retainConfigReadOrigin,
   saveHermesConfig,
-  saveHermesConfigRecord,
+  saveHermesConfigRaw,
   setApiRequestConnection,
   setApiRequestProfile
 } from '@/hermes'
-import { withConfigDisplayLanguage } from '@/i18n'
 import type { HermesConfigRecord } from '@/types/hermes'
 
 describe('config read/write route binding', () => {
@@ -35,39 +34,17 @@ describe('config read/write route binding', () => {
     Reflect.deleteProperty(window, 'hermesDesktop')
   })
 
-  it('keeps legacy normalized-raw query and profile routing beside an exact source view', async () => {
-    setApiRequestConnection('connection-a')
-    await getHermesConfigRecord('worker', { includeDefaults: false })
-    await getHermesConfigRecord('worker', { rawSource: true })
-
-    expect(api).toHaveBeenNthCalledWith(1, expect.objectContaining({
-      connectionId: 'connection-a', profile: 'worker', path: '/api/config?include_defaults=false'
-    }))
-    expect(api).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      connectionId: 'connection-a', profile: 'worker', path: '/api/config?raw_source=true'
-    }))
-  })
-
-  it('locale edits retain the captured route and only submit the explicit language path', async () => {
+  it('keeps an exact raw export and reset on the gateway that served the read', async () => {
     setApiRequestConnection('connection-a')
     setApiRequestProfile('worker')
-    const source = await getHermesConfigRecord(undefined, { includeDefaults: false })
-    const localePatch = withConfigDisplayLanguage(source, 'fr')
-
+    const raw = await getHermesConfigRecord(undefined, { rawSource: true })
     setApiRequestConnection('connection-b')
-    await saveHermesConfig(localePatch, undefined, { preserveLanguage: true })
-
-    expect(api.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
-      connectionId: 'connection-a',
-      path: '/api/config?preserve_language=true',
-      profile: 'worker',
-      method: 'PUT',
-      body: {
-        config: { display: { language: 'fr' } },
-        write_mode: 'explicit_patch',
-        unset_paths: []
-      }
-    }))
+    await saveHermesConfigRaw(retainConfigReadOrigin({ _config_version: 12 }, raw))
+    expect(api.mock.calls.map(([request]) => request)).toEqual([
+      { connectionId: 'connection-a', profile: 'worker', path: '/api/config?raw_source=true' },
+      { connectionId: 'connection-a', profile: 'worker', path: '/api/config/raw', method: 'PUT',
+        body: { yaml_text: '{"_config_version":12}' } }
+    ])
   })
 
   it('config record read from A cannot be written to B after primary changes', async () => {
@@ -95,34 +72,7 @@ describe('config read/write route binding', () => {
         profile: 'default'
       })
     )
-    expect(puts[0][0].body).toEqual({
-      config: record,
-      write_mode: 'explicit_patch',
-      unset_paths: []
-    })
     expect(puts.filter(call => call[0].connectionId === 'connection-b')).toHaveLength(0)
-  })
-
-  it('keeps general raw unsets distinct from literal personality-entry removals', async () => {
-    const owner = { connectionId: 'connection-a', profile: 'worker' }
-    await saveHermesConfig({}, owner, {
-      unsetPaths: ['providers.custom.models.literal\\.name'],
-      unset: [['personalities', 'literal.name'], ['agent', 'personalities', 'constructor']]
-    })
-    expect(api).toHaveBeenLastCalledWith(expect.objectContaining({
-      ...owner,
-      method: 'PUT',
-      body: {
-        config: {}, write_mode: 'explicit_patch', unset_paths: ['providers.custom.models.literal\\.name'],
-        unset: [['personalities', 'literal.name'], ['agent', 'personalities', 'constructor']]
-      }
-    }))
-
-    await saveHermesConfigRecord({}, owner, ['desktop.repo_scan_roots'])
-    expect(api).toHaveBeenLastCalledWith(expect.objectContaining({
-      ...owner,
-      body: { config: {}, write_mode: 'explicit_patch', unset_paths: ['desktop.repo_scan_roots'] }
-    }))
   })
 
   it('keeps delayed reads and derived writes isolated for the same profile on two gateways', async () => {
@@ -153,14 +103,14 @@ describe('config read/write route binding', () => {
         priority: 'foreground',
         path: '/api/config',
         method: 'PUT',
-        body: { config: { model: 'updated-b' }, write_mode: 'explicit_patch', unset_paths: [] }
+        body: { config: { model: 'updated-b' } }
       },
       {
         ...ownerA,
         priority: 'foreground',
         path: '/api/config',
         method: 'PUT',
-        body: { config: { model: 'updated-a' }, write_mode: 'explicit_patch', unset_paths: [] }
+        body: { config: { model: 'updated-a' } }
       }
     ])
   })

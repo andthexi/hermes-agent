@@ -131,6 +131,79 @@ def test_unset_matches_a_yaml_key_that_is_not_a_string(client):
     assert _effective(path)["personalities"] == {"42": {"system_prompt": "Edited."}}
 
 
+def test_raw_yaml_and_reset_skip_save_transformers(client):
+    c, path = client
+    plugin = path.parent / "plugins" / "raw-save-fixture"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: raw-save-fixture\nversion: 1.0\nkind: standalone\n")
+    (plugin / "__init__.py").write_text('''
+def transform_config_save(config, *, context):
+    config["unexpected_transform"] = True
+    return config
+
+def register(ctx):
+    pass
+''')
+    path.write_text("plugins:\n  enabled: [raw-save-fixture]\n")
+    manual = {"plugins": {"enabled": ["raw-save-fixture"]}, "manual": "value"}
+    response = c.put("/api/config/raw", json={"yaml_text": yaml.safe_dump(manual)})
+    assert response.status_code == 200, response.text
+    assert yaml.safe_load(path.read_text()) == manual
+    response = c.put("/api/config/raw", json={"yaml_text": '{"_config_version":12}'})
+    assert response.status_code == 200, response.text
+    assert yaml.safe_load(path.read_text()) == {"_config_version": 12}
+
+
+def test_raw_export_resolves_named_profile_without_hydration(client, monkeypatch):
+    from hermes_cli import web_server_profiles
+
+    c, path = client
+    named = path.parent / "profiles" / "secondary"
+    named.mkdir(parents=True)
+    (named / "config.yaml").write_text("model:\n  default: '${RAW_MODEL}'\n  provider: fixture\n")
+    monkeypatch.setattr(web_server_profiles, "_resolve_profile_dir", lambda name: named)
+    response = c.get("/api/config?raw_source=true&profile=secondary")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"model": {"default": "${RAW_MODEL}", "provider": "fixture"}}
+    assert path.read_text().startswith("# hand-written")
+
+
+def test_raw_export_skips_transform_imports_and_refuses_malformed_source(client):
+    c, path = client
+    plugin = path.parent / "plugins" / "raw-fixture"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: raw-fixture\nversion: 1.0\nkind: standalone\n")
+    (plugin / "__init__.py").write_text("raise RuntimeError('raw export must not import')\n")
+    path.write_text("plugins:\n  enabled: [raw-fixture]\n")
+    response = c.get("/api/config?raw_source=true")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"plugins": {"enabled": ["raw-fixture"]}}
+    path.write_text("plugins: [broken\n")
+    assert c.get("/api/config?raw_source=true").status_code == 422
+
+
+def test_raw_export_and_full_reset_preserve_raw_boundaries(client):
+    c, path = client
+    source = {"_config_version": 12, "model": {"default": "${MODEL}", "provider": "fixture"},
+              "personalities": {"poet.name": "Verse"}, "raw-only": {"value": True}}
+    path.write_text(yaml.safe_dump(source))
+    response = c.get("/api/config?raw_source=true")
+    assert response.status_code == 200, response.text
+    assert response.json() == source
+    response = c.put("/api/config/raw", json={"yaml_text": '{"_config_version":12}'})
+    assert response.status_code == 200, response.text
+    assert yaml.safe_load(path.read_text()) == {"_config_version": 12}
+
+
+def test_managed_install_refuses_full_reset(client):
+    c, path = client
+    (path.parent / ".managed").write_text("nixos")
+    before = path.read_bytes()
+    response = c.put("/api/config/raw", json={"yaml_text": "{}"})
+    assert response.status_code == 409, response.text
+    assert path.read_bytes() == before
+
+
 def test_a_managed_install_refuses_the_save_and_advertises_no_removal(client):
     """A package-managed config.yaml is never written: the PUT must say so, not answer ok."""
     c, path = client

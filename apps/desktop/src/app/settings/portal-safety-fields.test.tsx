@@ -38,7 +38,7 @@ it('changes only the chosen approval field and keeps advanced controls available
 
   const view = render(<PortalSafetyFields {...props} advancedOpen={false} />)
   fireEvent.click(screen.getByRole('radio', { name: /^Manual/ }))
-  expect(onChange).toHaveBeenCalledWith({ ...config, approvals: { mode: 'manual', timeout: 300 } }, 'approvals.mode')
+  expect(onChange).toHaveBeenCalledWith({ ...config, approvals: { mode: 'manual', timeout: 300 } })
   const details = view.container.querySelector('details')!
   expect(details.open).toBe(false)
   view.rerender(<PortalSafetyFields {...props} advancedOpen />)

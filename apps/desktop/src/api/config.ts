@@ -163,9 +163,7 @@ export function getHermesConfigRecord(
   { includeDefaults = true, rawSource = false }: { includeDefaults?: boolean; rawSource?: boolean } = {}
 ): Promise<HermesConfigRecord> {
   return fetchBoundConfigRecord(profile, {
-    path: rawSource
-      ? '/api/config?raw_source=true'
-      : includeDefaults ? '/api/config' : '/api/config?include_defaults=false'
+    path: rawSource ? '/api/config?raw_source=true' : includeDefaults ? '/api/config' : '/api/config?include_defaults=false'
   })
 }
 
@@ -198,37 +196,38 @@ export function getConfigIssues(profile?: ProfileScope): Promise<{ issues: Confi
   })
 }
 
+export function saveHermesConfigRaw(config: HermesConfigRecord, profile?: ProfileScope): Promise<{ ok: boolean }> {
+  return window.hermesDesktop.api<{ ok: boolean }>({
+    ...resolveConfigWriteScope(config, profile),
+    path: '/api/config/raw',
+    method: 'PUT',
+    body: { yaml_text: JSON.stringify(config) }
+  })
+}
+
 export function saveHermesConfig(
   config: HermesConfigRecord,
   profile?: ProfileScope,
-  { preserveLanguage = false, unsetPaths = [], unset = [] }: {
-    preserveLanguage?: boolean
-    unsetPaths?: string[]
-    /** Literal personality-entry segments, distinct from general escaped dotted unsets. */
-    unset?: readonly (readonly string[])[]
-  } = {}
+  { preserveLanguage = false, unset = [] }: { preserveLanguage?: boolean; unset?: readonly string[][] } = {}
 ): Promise<{ ok: boolean }> {
   return window.hermesDesktop.api<{ ok: boolean }>({
     ...resolveConfigWriteScope(config, profile),
     path: preserveLanguage ? '/api/config?preserve_language=true' : '/api/config',
     method: 'PUT',
-    body: { config, write_mode: 'explicit_patch', unset_paths: unsetPaths, ...(unset.length > 0 ? { unset } : {}) }
+    // `unset` names keys to remove: the backend deep-merges `config`, which never drops one.
+    body: unset.length > 0 ? { config, unset } : { config }
   })
 }
 
 /** Capability-scoped counterpart of saveHermesConfig — writes the config of
  *  the profile/connection the Capabilities scope selector points at (possibly
  *  on another registered gateway), mirroring getHermesConfigRecord. */
-export function saveHermesConfigRecord(
-  config: HermesConfigRecord,
-  profile?: ProfileScope,
-  unsetPaths: string[] = []
-): Promise<{ ok: boolean }> {
+export function saveHermesConfigRecord(config: HermesConfigRecord, profile?: ProfileScope): Promise<{ ok: boolean }> {
   return window.hermesDesktop.api<{ ok: boolean }>({
     ...resolveConfigWriteScope(config, profile),
     path: '/api/config',
     method: 'PUT',
-    body: { config, write_mode: 'explicit_patch', unset_paths: unsetPaths }
+    body: { config }
   })
 }
 

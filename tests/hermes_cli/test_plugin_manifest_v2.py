@@ -21,6 +21,21 @@ from hermes_cli.plugins import (
 )
 
 
+def test_repeated_version_reads_preserve_literal_versions_without_reparsing(monkeypatch):
+    from hermes_cli import plugins_manifest
+
+    reads = []
+    assert plugins_manifest.yaml is not None
+    original = plugins_manifest.yaml.text_load
+    monkeypatch.setattr(plugins_manifest.yaml, "text_load", lambda text: reads.append(text) or original(text))
+    first = "name: version-cache-probe\nversion: 1.230\n"
+    changed = "name: version-cache-probe\nversion: 1.240\n"
+    assert plugins_manifest.declared_version(first) == "1.230"
+    assert plugins_manifest.declared_version(first) == "1.230"
+    assert plugins_manifest.declared_version(changed) == "1.240"
+    assert reads == [first, changed]
+
+
 def _write_plugin(base, name, manifest_extra=None, register_body="pass"):
     plugin_dir = base / name
     plugin_dir.mkdir(parents=True, exist_ok=True)

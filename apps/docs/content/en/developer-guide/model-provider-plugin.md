@@ -74,9 +74,7 @@ description: Acme Inference — OpenAI-compatible direct API
 author: Your Name
 ```
 
-A manifest may also declare generic `config_defaults` when Hermes advertises the manifest-defaults capability. They are data-only, profile-opt-in via `plugins.enabled`, and compose as a read-time layer beneath explicit user config; they do not replace provider registration. See [Manifest config defaults](./plugins/index.md#manifest-config-defaults) for first-wins, null/list, raw-write and compatibility rules.
-
-Provider profiles keep their own precedence: user provider registrations are still last-writer-wins over bundled profiles. That is intentionally distinct from first-contributor-wins config-default precedence.
+A plugin's manifest may carry plugin-owned configuration data, but Hermes does not parse or compose it as defaults. Ordinary Python plugins can expose optional synchronous [config transformers](./plugins/index.md#config-transformers); provider registration and category-provider lifecycles remain separate.
 
 That's it. After dropping these two files, the following **auto-wire** with no other edits:
 

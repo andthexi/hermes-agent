@@ -220,7 +220,16 @@ def launcher_for(home: Path, own: bool) -> tuple[list, Optional[dict[str, str]]]
         with bind_state(scope_for_profile(home), secrets=secrets, terminal=False):
             return host_launcher(home=home), templates
 
-    return contextvars.Context().run(choose)
+    from hermes_cli.config_transforms.runtime import bootstrap_config, bootstrap_reads
+    bootstrap = bootstrap_config(home)
+
+    def bootstrap_choose():
+        if bootstrap is None:
+            return choose()
+        with bootstrap_reads(home, bootstrap):
+            return choose()
+
+    return contextvars.Context().run(bootstrap_choose)
 
 
 def extraction_launcher(home: Path) -> list:

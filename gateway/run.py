@@ -2652,11 +2652,11 @@ def _load_gateway_config(config_path: Path | None = None) -> dict:
     """Effective profile config; enabled manifest errors reach the owning read boundary."""
     if config_path is None:
         config_path = _gateway_config_home() / 'config.yaml'
-    from hermes_cli.config_plugin_defaults import PluginDefaultsError
+    from hermes_cli.config_transforms import ConfigTransformError
     try:
         from hermes_cli.config_effective import load_user_config_effective
         return load_user_config_effective(config_path)
-    except PluginDefaultsError:
+    except ConfigTransformError:
         raise
     except Exception:
         logger.debug("Could not load gateway config from %s", config_path, exc_info=True)

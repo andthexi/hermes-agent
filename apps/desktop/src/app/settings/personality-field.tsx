@@ -14,13 +14,11 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { foldPersonalityName } from '@/lib/personalities'
 import { confirm } from '@/store/confirm'
 import type { HermesConfigRecord } from '@/types/hermes'
 
 import { useHostSupport } from '../hooks/use-host-support'
 
-import type { ConfigDraftEdit } from './config-draft'
 import { ConfigField, type ConfigFieldProps } from './config-field'
 import { setConfigField } from './helpers'
 import {
@@ -33,7 +31,6 @@ import {
   withoutPersonality,
   withPersonality
 } from './personalities'
-import { useScopeConfirmDetails } from './profile-scope'
 
 // The picker entry that opens the create dialog; never saved as a value.
 const CUSTOM_OPTION = '__custom_personality__'
@@ -42,8 +39,8 @@ interface PersonalityFieldProps extends Omit<ConfigFieldProps, 'onChange'> {
   config: HermesConfigRecord
   /** The agent whose backend saves the edit: it decides whether Delete can work. */
   profile?: ProfileScope
-  /** Applies an edit to the page draft; removal segments never mean dotted write paths. */
-  onConfigChange: (next: HermesConfigRecord, edit: ConfigDraftEdit) => void
+  /** Applies an edit to the page draft; *removed* names the entries a Delete dropped. */
+  onConfigChange: (next: HermesConfigRecord, removed?: readonly string[][]) => void
 }
 
 /** `display.personality`: the picker plus a "Custom…" entry, and Edit/Delete for the selected
@@ -54,7 +51,6 @@ export function PersonalityField({ config, onConfigChange, profile, ...props }: 
   const p = t.settings.personalities
   const [dialog, setDialog] = useState<null | { editing?: CustomPersonality }>(null)
   const support = useHostSupport(profile)
-  const scopeDetails = useScopeConfirmDetails()
   const selected = findCustomPersonality(config, props.value)
 
   // A backend that cannot unset (an older one, or a package-managed config it never writes) keeps
@@ -71,13 +67,12 @@ export function PersonalityField({ config, onConfigChange, profile, ...props }: 
       confirmLabel: p.delete,
       description: p.deleteDescription,
       destructive: true,
-      details: scopeDetails,
       title: p.deleteTitle(entry.name)
     })
 
     if (ok) {
       const { config: next, unset } = withoutPersonality(config, entry.name)
-      onConfigChange(next, { paths: ['display.personality'], removed: unset })
+      onConfigChange(next, unset)
     }
   }
 
@@ -105,7 +100,7 @@ export function PersonalityField({ config, onConfigChange, profile, ...props }: 
           if (value === CUSTOM_OPTION) {
             setDialog({})
           } else {
-            onConfigChange(setConfigField(config, props.schemaKey, value), { paths: [props.schemaKey] })
+            onConfigChange(setConfigField(config, props.schemaKey, value))
           }
         }}
         optionLabels={{ ...props.optionLabels, [CUSTOM_OPTION]: p.custom }}
@@ -116,10 +111,7 @@ export function PersonalityField({ config, onConfigChange, profile, ...props }: 
           editing={dialog.editing}
           onClose={() => setDialog(null)}
           onSave={draft => {
-            onConfigChange(withPersonality(config, draft, dialog.editing), {
-              paths: dialog.editing && props.value === dialog.editing.name ? [] : ['display.personality'],
-              personalities: [dialog.editing?.path ?? ['personalities', foldPersonalityName(draft.name)]]
-            })
+            onConfigChange(withPersonality(config, draft, dialog.editing))
             setDialog(null)
           }}
         />
