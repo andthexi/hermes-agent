@@ -78,6 +78,48 @@ def register(ctx):
     assert replaced["token"] != result["token"]
 
 
+@pytest.mark.parametrize("disabled", [False, True])
+def test_native_composition_preserves_alias_disabled_and_category_owned_exclusion(transform_home, disabled):
+    home = transform_home
+    directory = make_plugin(home, "team/probe", '''
+def transform_config_load(config, *, context):
+    assert context == {"profile": "alpha"}
+    config.setdefault("trace", []).append("probe")
+    return config
+
+def register(ctx):
+    raise AssertionError("composition must not register ordinary plugins")
+''')
+    (directory / "plugin.yaml").write_text("name: probe\nversion: 1.0\nkind: standalone\n")
+    category_owned = make_plugin(home, "category-owned", '''
+def transform_config_load(config, *, context):
+    raise AssertionError("category-owned plugins are not transformer candidates")
+
+def register(ctx):
+    pass
+''')
+    (category_owned / "plugin.yaml").write_text("name: category-owned\nversion: 1.0\nkind: exclusive\n")
+    raw = {"plugins": {"enabled": ["probe", "team/probe", "category-owned"],
+                       "disabled": ["probe"] if disabled else []}}
+    result, applied = ConfigTransformPass(home, raw).apply(raw, "load")
+    assert applied is not disabled
+    assert result.get("trace", []) == ([] if disabled else ["probe"])
+    assert not plugins.get_plugin_manager()._plugins
+    assert "trace" not in raw
+
+
+@pytest.mark.parametrize("export", ["None", "42", "async"])
+def test_native_composition_keeps_noncallable_and_coroutine_validation(transform_home, export):
+    body = ('async def transform_config_load(config, *, context):\n    return config\n'
+            if export == "async" else f"transform_config_load = {export}\n")
+    make_plugin(transform_home, "invalid-export", body + "\ndef register(ctx):\n    pass\n")
+    raw = {"plugins": {"enabled": ["invalid-export"]}}
+    reason = "synchronously return a config dict" if export == "async" else "must be callable"
+    with pytest.raises(ConfigTransformError, match=f"invalid-export.*load.*{reason}"):
+        ConfigTransformPass(transform_home, raw).apply(raw, "load")
+    assert raw == {"plugins": {"enabled": ["invalid-export"]}}
+
+
 def test_forward_only_disable_can_be_removed_by_transformer(transform_home):
     home = transform_home
     make_plugin(home, "first", '''

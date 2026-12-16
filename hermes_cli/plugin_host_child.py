@@ -776,6 +776,16 @@ def extract_profiles_main(path: str, module_name: str) -> int:
     return 0
 
 
+def config_transforms_main() -> int:
+    """PM's credential-free entry mode: same callbacks and wire, no application bootstrap."""
+    reader, writer = _take_protocol_streams()
+    runtime = HostRuntime(reader, writer)
+    runtime.channel.start()
+    runtime.stopped.wait()
+    runtime.channel.close("configuration-only host shutdown")
+    return 0
+
+
 def main() -> int:
     reader, writer = _take_protocol_streams()
     import hermes_bootstrap
@@ -793,8 +803,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    code = (extract_profiles_main(sys.argv[2], sys.argv[3]) if sys.argv[1:2] == ["--extract-profiles"]
-            else main())
+    entrypoint = {
+        "--extract-profiles": lambda: extract_profiles_main(sys.argv[2], sys.argv[3]),
+        "--config-transforms": config_transforms_main,
+    }.get(sys.argv[1] if len(sys.argv) > 1 else "", main)
+    code = entrypoint()
     sys.stderr.flush()
     # A plugin thread stuck in a handler must not keep the host alive once Hermes has gone.
     os._exit(code)

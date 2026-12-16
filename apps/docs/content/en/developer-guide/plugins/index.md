@@ -84,6 +84,14 @@ A missing callback is skipped. A present callback must be callable and synchrono
 
 Hermes does not cache transformed outputs for profiles with applicable load callbacks. It retains raw parse caching/module reuse, and no-callback profiles retain native effective caching. Plugins own caching of external data and its invalidation; Python code changes require normal reload/restart.
 
+### Shared composition core
+
+`hermes_cli.config_transforms.compose_config(config, transforms, *, context, operation="load", selection=None)` is the dependency-light composition boundary used by native `ConfigTransformPass.apply()`. It returns `(effective_config, applied)`, where `applied` is true only when an adapter invoked a callback. Inputs and returned replacement mappings are detached; transformed values are not persisted by this function.
+
+Callers supply an already-resolved, ordered roster of `ConfigTransformAdapter` objects. Each exposes `plugin` (the winning identity), `eligible(selection)` (the caller's native identity/disabled/compatibility gates), and `invoke(config, selection, *, context, operation)` returning `(replacement_dict, invoked)`. The core freezes the roster before callbacks run, passes each replacement to pending candidates, validates synchronous dict results and attributes execution failures to the plugin and operation. It does not discover plugins, load callbacks, register ordinary plugins, read `.env`, build profile runtime state or infer profile identity; `context` is explicit and copied for each dispatch. Save callers provide the existing raw activation through `selection`; load callers omit it.
+
+The native adapter retains source screening, profile-bound module reuse, bootstrap-read handling and the original managed-effective isolation policy, including the existing plugin host. Other consumers must supply their own discovery/execution adapters rather than duplicating the composition loop or using native profile bootstrap implicitly. A caller resolves duplicate/alias entries to one winning candidate before supplying the roster; newly inherited entries cannot add candidates to an in-progress composition.
+
 ## Portable Agent Plugins v1 packages
 
 Hermes can also install and load directory packages that target the Agent
