@@ -366,6 +366,37 @@ def transform_config_load(config, *, context):
     assert receipt["outcome"] == "failed"
 
 
+def test_effective_selection_keeps_an_edit_that_arrives_during_journaling(prepared, tmp_path, monkeypatch):
+    from pm import publication
+
+    with runtime_lock(prepared[2]):
+        change, _policy, config, _metadata, _target, _staged, _first, _second, project = _change(
+            prepared, tmp_path, "selection",
+        )
+        peer = config.read_bytes().replace(b"model: keep", b"model: peer")
+        write = publication.durable_write_bytes
+
+        def write_then_edit(path, data):
+            write(path, data)
+            if path.name == "publication.json":
+                config.write_bytes(peer)
+
+        monkeypatch.setattr(publication, "durable_write_bytes", write_then_edit)
+        with pytest.raises(SelectionChanged, match="changed while publishing"):
+            change.publish(project)
+        assert config.read_bytes() == peer
+        assert not (install_state_dir(project) / "publication.json").exists()
+
+        monkeypatch.setattr(publication, "durable_write_bytes", write)
+        change.publish(project)
+        finish_publication(project)
+
+    raw = safe_load(config.read_bytes())
+    assert raw["model"] == "peer"
+    assert raw["plugins"]["enabled"] == ["policy"]
+    assert "first" not in config.read_text(encoding="utf-8")
+
+
 def test_build_and_freshness_use_the_same_sorted_raw_transform_order(prepared):
     _home, work, project = prepared
     _plugin(work, "a-policy", '''
