@@ -13,11 +13,12 @@ import json
 import os
 import tempfile
 import threading
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from pm.environments import dependency_home_root, install_state_dir, runtime_facts_path
 from pm.filesystem import durable_write_bytes, file_digest, inherit_parent_acl, read_bytes_or_none
-from pm.workspace import enabled_plugin_dirs, select_workspace_members
+from pm.workspace import enabled_plugin_dirs, member_sources, members_stamp, select_workspace_members
 
 
 _METADATA_LOCK_HOLDER = threading.local()
@@ -35,15 +36,52 @@ def _metadata_records(data: bytes | None) -> dict:
     return records
 
 
-def candidate_members(extra_dirs=(), *, python: Path | None = None, target_env=None, **selection):
-    selected = enabled_plugin_dirs(**selection)
-    enabled = {path.resolve() for path in (enabled_plugin_dirs() if selection else selected)}
+def _effective_entries(**selection) -> list[tuple[Path, str, Path]]:
+    """Resolve effective entries without losing their owning directory or selection spelling."""
+    from pm.plugins_state import enabled_selection
+    from pm.workspace import selected_plugin_dir
+
+    entries = []
+    for plugins_dir, pairs in enabled_selection(**selection).items():
+        for name, tree in pairs:
+            source = tree if tree is not None else selected_plugin_dir(
+                plugins_dir, name, installing=selection.get("installing"),
+            )
+            if source is not None:
+                entries.append((plugins_dir, name, source))
+    return entries
+
+
+def _candidate_members(selected: list[Path], extra_dirs: Iterable[Path | str] = (), *,
+                       python: Path | None = None, target_env: Mapping[str, str] | None = None,
+                       proposed: bool = False) -> list[Path]:
+    enabled = {path.resolve() for path in (enabled_plugin_dirs() if proposed else selected)}
     admitted = [source for source in selected if _admitted(source, new=source.resolve() not in enabled)]
     for directory in extra_dirs:
         directory = Path(directory)
         if directory not in admitted:
             admitted.append(directory)
     return select_workspace_members(admitted, python=python, target_env=target_env)
+
+
+def candidate_members(extra_dirs=(), *, python: Path | None = None, target_env=None, **selection):
+    selected = list(dict.fromkeys(source for _directory, _name, source in _effective_entries(**selection)))
+    return _candidate_members(selected, extra_dirs, python=python, target_env=target_env, proposed=bool(selection))
+
+
+def _member_entries(entries: list[tuple[Path, str, Path]],
+                    members: Iterable[Path] | Mapping[Path, Path]) -> tuple[tuple[Path, str, Path], ...]:
+    sources = member_sources(members)
+    return tuple(sorted({(directory.resolve(), name, identity.resolve())
+                         for directory, name, identity in entries if identity.resolve() in sources}))
+
+
+def _validate_effective_members(members: Iterable[Path] | Mapping[Path, Path],
+                                entries: tuple[tuple[Path, str, Path], ...], expected_sources: Mapping[Path, Path],
+                                expected_entries: tuple[tuple[Path, str, Path], ...], expected_stamp: str) -> None:
+    if (member_sources(members) != expected_sources or entries != expected_entries
+            or members_stamp(members) != expected_stamp):
+        raise SelectionChanged("Effective plugin dependency selection changed while preparing publication; retry.")
 
 
 class SelectionChanged(ValueError):
@@ -155,19 +193,30 @@ def _durable_create_bytes(path: Path, data: bytes) -> bool:
 class PluginSelection:
     def __init__(self, selection: dict):
         self.configs = selection_snapshot()
-        self.selection = selection
-        self.home = Path(selection["home"]).resolve()
+        self.selection = copy.deepcopy(selection)
+        self.home = Path(self.selection["home"]).resolve()
         if not self.home.is_relative_to(dependency_home_root().resolve()):
             raise ValueError("config path is outside Hermes state")
         self.path = self.home / "config.yaml"
         self.previous = read_bytes_or_none(self.path)  # config-reader: ok — pm publication: byte-level compare-and-swap rewrite of the local file
-        expected = selection.get("expected_config")
+        expected = self.selection.get("expected_config")
         actual = hashlib.sha256(self.previous).hexdigest() if self.previous is not None else "missing"
         if expected is not None and expected != actual:
             raise SelectionChanged("Plugin configuration changed since this selection was read; retry.")
         self.proposed = self._render(self.previous)
-        self.members = candidate_members(selection.get("extra_dirs", ()), proposed_home=self.home,
-                                         enabled=selection["enabled"], disabled=selection["disabled"])
+        self.members, self.member_entries = self._dependency_members()
+        self.member_sources = member_sources(self.members)
+        self.member_stamp = members_stamp(self.members)
+
+    def _dependency_members(self) -> tuple[list[Path], tuple[tuple[Path, str, Path], ...]]:
+        from hermes_yaml import safe_load
+
+        config = safe_load(self.proposed)
+        entries = _effective_entries(proposed_home=self.home, proposed_config=config,
+                                     enabled=config["plugins"]["enabled"], disabled=config["plugins"]["disabled"])
+        selected = list(dict.fromkeys(source for _directory, _name, source in entries))
+        members = _candidate_members(selected, self.selection.get("extra_dirs", ()), proposed=True)
+        return members, _member_entries(entries, members)
 
     def _render(self, previous: bytes | None) -> bytes:
         """*previous* with this selection written into its ``plugins`` section, every other key as it is."""
@@ -208,6 +257,8 @@ class PluginSelection:
             self.previous, self.proposed = current, self._render(current)
         if self.previous is None and self.path.is_symlink():
             raise ValueError(f"refusing fresh plugin publication through dangling symlink: {self.path}")
+        members, entries = self._dependency_members()
+        _validate_effective_members(members, entries, self.member_sources, self.member_entries, self.member_stamp)
         journal_path = install_state_dir(project) / "publication.json"
         row = {"config": str(self.path),
                "previous": base64.b64encode(self.previous).decode() if self.previous is not None else None,
@@ -238,9 +289,7 @@ def _warn_acl_not_inherited(target: Path) -> None:
 
 class StagedPlugin:
     def __init__(self, plugin: dict):
-        from pm.plugins_state import is_active_model_provider_dir
         from pm.store import tree_digest
-        from pm.workspace import enabled_plugin_dirs, member_sources
 
         self.configs = selection_snapshot()
         self.target = Path(plugin["target"]).absolute()
@@ -266,16 +315,25 @@ class StagedPlugin:
         self.target_digest = tree_digest(self.target) if self.target.exists() else None
         if self.target_digest != plugin["target_digest"]:
             raise ValueError("Plugin files changed while preparing the update; retry.")
+        self.active, self.members, self.member_entries = self._dependency_members()
+        self.member_sources = member_sources(self.members)
+        self.member_stamp = members_stamp(self.members)
+
+    def _dependency_members(self) -> tuple[bool, dict[Path, Path], tuple[tuple[Path, str, Path], ...]]:
+        from pm.plugins_state import is_active_model_provider_dir
+
         # Judged on the post-update tree, like the update's consent gate (staged_plugin_active).
-        sources = member_sources(enabled_plugin_dirs(installing=self.target, staged=self.staged))
-        self.active = self.target.resolve() in sources or is_active_model_provider_dir(self.staged, self.target)
-        self.members = {}
-        if self.active:
-            sources[self.target.resolve()] = self.staged
-            admitted = {identity: source for identity, source in sources.items()
-                        if _admitted(source, new=source == self.staged)}
-            kept = set(select_workspace_members(admitted.values()))
-            self.members = {identity: source for identity, source in admitted.items() if source in kept}
+        entries = _effective_entries(installing=self.target, staged=self.staged)
+        sources = member_sources(source for _directory, _name, source in entries)
+        active = self.target.resolve() in sources or is_active_model_provider_dir(self.staged, self.target)
+        if not active:
+            return False, {}, ()  # Inactive code updates do not inspect unrelated dependency declarations.
+        sources[self.target.resolve()] = self.staged
+        admitted = {identity: source for identity, source in sources.items()
+                    if _admitted(source, new=source == self.staged)}
+        kept = set(select_workspace_members(admitted.values()))
+        members = {identity: source for identity, source in admitted.items() if source in kept}
+        return True, members, _member_entries(entries, members)
 
     def publish(self, project: Path) -> None:
         import os
@@ -287,6 +345,10 @@ class StagedPlugin:
             raise SelectionChanged("Plugin enablement changed while preparing the update; retry.")
         if tree_digest(self.staged) != self.staged_digest:
             raise ValueError("Staged plugin files changed while preparing the update; retry.")
+        active, members, entries = self._dependency_members()
+        if active != self.active:
+            raise SelectionChanged("Effective plugin activation changed while preparing the update; retry.")
+        _validate_effective_members(members, entries, self.member_sources, self.member_entries, self.member_stamp)
         lock = self.metadata.with_name(f"{self.metadata.name}.lock")
         with _file_lock(lock, _METADATA_LOCK_HOLDER, 10.0,
                         "Timed out waiting for the plugin install metadata lock"):

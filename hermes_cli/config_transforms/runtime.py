@@ -9,8 +9,14 @@ import sys
 import tokenize
 from collections.abc import Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+from .composer import ConfigTransformError, _validate_transform_result, compose_config
+
+if TYPE_CHECKING:
+    from hermes_cli.plugins_manifest import PluginManifest
 
 
 _BOOTSTRAP_READ: contextvars.ContextVar[tuple[Path, dict[str, Any]] | None] = contextvars.ContextVar(
@@ -33,13 +39,6 @@ def bootstrap_config(home: Path | None = None) -> dict[str, Any] | None:
     if bound is None or Path(home or get_hermes_home()).resolve() != bound[0]:
         return None
     return copy.deepcopy(bound[1])
-
-
-class ConfigTransformError(RuntimeError):
-    def __init__(self, plugin: str, operation: str, reason: str):
-        self.plugin = plugin
-        self.operation = operation
-        super().__init__(f"Plugin '{plugin}' config {operation} transformation failed: {reason}")
 
 
 def _selection(config: Mapping[str, Any]) -> tuple[list[str], set[str]]:
@@ -244,48 +243,57 @@ class ConfigTransformPass:
         from hermes_cli.plugins_loader import _plugin_home_scope
         from hermes_cli.plugins_manifest import manifest_key
 
-        result = copy.deepcopy(config)
-        selection = result if operation == "load" else self.raw_config
-        ran = False
         candidates = self._resolve_candidates()
         with _plugin_home_scope(self.home):
             isolated = _isolation(self.raw_config) == ISOLATION_HOST if candidates else False
-        for manifest in candidates:
-            if not self._eligible(manifest, selection):
-                continue
-            key = manifest_key(manifest)
-            try:
-                with _plugin_home_scope(self._manager.owner_home):
-                    if not self._may_export(manifest, operation):
-                        continue
-                    if manifest.source != "bundled" and isolated:
-                        with bootstrap_reads(self.home, selection):
-                            result, invoked = self._manager._plugin_host().transform_config(
-                                manifest, result, operation, bootstrap_config=selection)
-                    else:
-                        module = self._module(manifest)
-                        callback = getattr(module, f"transform_config_{operation}", None)
-                        if callback is None and not hasattr(module, f"transform_config_{operation}"):
-                            continue
-                        from hermes_cli.profiles import get_active_profile_name
-                        result = invoke_transform(callback, result, {"profile": get_active_profile_name()})
-                        invoked = True
-                ran = ran or invoked
-                if invoked:
-                    selection = result
-            except (Exception, SystemExit) as exc:
-                if isinstance(exc, ConfigTransformError):
-                    raise
-                raise ConfigTransformError(key, operation, str(exc)) from exc
-        return result, ran
+            context = {}
+            if candidates:
+                from hermes_cli.profiles import get_active_profile_name
+                context = {"profile": get_active_profile_name()}
+        adapters = [_NativeTransformAdapter(self, manifest, manifest_key(manifest), isolated)
+                    for manifest in candidates]
+        return compose_config(
+            config, adapters, context=context, operation=operation,
+            selection=self.raw_config if operation == "save" else None,
+        )
+
+
+@dataclass(frozen=True)
+class _NativeTransformAdapter:
+    transform_pass: ConfigTransformPass
+    manifest: PluginManifest
+    plugin: str
+    isolated: bool
+
+    def eligible(self, selection: Mapping[str, Any]) -> bool:
+        return self.transform_pass._eligible(self.manifest, selection)
+
+    def invoke(
+        self,
+        config: dict[str, Any],
+        selection: Mapping[str, Any],
+        *,
+        context: dict[str, str],
+        operation: Literal["load", "save"],
+    ) -> tuple[dict[str, Any], bool]:
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        candidate = self.transform_pass
+        with _plugin_home_scope(candidate._manager.owner_home):
+            if not candidate._may_export(self.manifest, operation):
+                return config, False
+            if self.manifest.source != "bundled" and self.isolated:
+                with bootstrap_reads(candidate.home, selection):
+                    return candidate._manager._plugin_host().transform_config(
+                        self.manifest, config, operation, bootstrap_config=selection)
+            module = candidate._module(self.manifest)
+            callback = getattr(module, f"transform_config_{operation}", None)
+            if callback is None and not hasattr(module, f"transform_config_{operation}"):
+                return config, False
+            return invoke_transform(callback, config, context), True
 
 
 def invoke_transform(callback: Any, config: dict[str, Any], context: dict[str, str]) -> dict[str, Any]:
     if not callable(callback):
         raise TypeError("transformer must be callable")
-    result = callback(config, context=context)
-    if not isinstance(result, dict):
-        if inspect.iscoroutine(result):
-            result.close()
-        raise TypeError("transformer must synchronously return a config dict")
-    return result
+    return _validate_transform_result(callback(config, context=context))
