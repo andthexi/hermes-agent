@@ -5,6 +5,7 @@ import pytest
 
 from hermes_cli import plugins
 from hermes_cli.config_transforms import ConfigTransformPass
+from hermes_cli.plugins import manifest_key
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 
 
@@ -89,6 +90,11 @@ def test_cold_host_transforms_before_registration_and_reuses_module(tmp_path, mo
         assert saved and result["save_pid"] == transformed["host_probe"]["pid"]
         manager._load_plugin(manager._config_transform_manifests["transformprobe"])
         assert manager._plugins["transformprobe"].enabled
+        assert registry.dispatch("transform_module_token", {}, scope=manager.scope_key) == transformed["host_probe"]["token"]
+        host = manager._plugin_host()
+        plugin_key = manifest_key(manager._config_transform_manifests["transformprobe"])
+        stale_load = host._loads[plugin_key] - 1
+        assert host.ensure_started().call("load", {"plugin_key": plugin_key, "load": stale_load}) == {}
         assert registry.dispatch("transform_module_token", {}, scope=manager.scope_key) == transformed["host_probe"]["token"]
         manager.unload("transformprobe")
         assert "transformprobe" not in manager._config_transform_modules
