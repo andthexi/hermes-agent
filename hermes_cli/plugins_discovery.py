@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 from hermes_constants import get_hermes_home
-from hermes_cli.config import cfg_get
 from hermes_cli.plugin_capabilities import VALID_CAPABILITY_IDS
 from hermes_cli.plugin_capabilities import parse_declared_capabilities as _parse_declared_capabilities
 from hermes_cli.plugins_manifest import (
@@ -106,7 +105,7 @@ def _classify_entrypoint_value_kind(value: str) -> str:
 def _get_disabled_plugins() -> set:
     """Read ``plugins.disabled`` — a deny-list that wins over ``plugins.enabled``."""
     try:
-        from hermes_cli.config import load_config
+        from hermes_cli.config import cfg_get, load_config
         disabled = cfg_get(load_config(), "plugins", "disabled", default=[])
         return set(disabled) if isinstance(disabled, list) else set()
     except Exception:
@@ -118,7 +117,7 @@ def _get_enabled_plugins() -> Optional[set]:
     enabled yet"; the first ``migrate_config`` run grandfathers installed user plugins); ``set()`` = explicitly
     empty; else the allow-list."""
     try:
-        from hermes_cli.config import load_config
+        from hermes_cli.config import cfg_get, load_config
         enabled = cfg_get(load_config(), "plugins", "enabled")
         return set(enabled) if isinstance(enabled, list) else None
     except Exception:
@@ -265,6 +264,7 @@ def plugins_in_both_lists() -> list[str]:
 
 def gate_manifest(
     manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]], keys=frozenset(),
+    *, plugins_dir: Path | None = None,
 ) -> ManifestGate:
     """Decide how one winning manifest is handled. Gate order matters: legacy relay refusal, explicit disable,
     category-owned kinds (exclusive / model-provider), bundled auto-loads (backend now, platform deferred),
@@ -323,7 +323,8 @@ def gate_manifest(
         # The catalog kill list is enforced at install; a plugin recalled AFTER it was installed must not keep
         # loading. Offline check (in-tree list + cached live copy), honours an explicit install-time bypass.
         from hermes_cli.plugins_cmd_catalog import installed_plugin_removal
-        removed = installed_plugin_removal(manifest.name, manifest.path)
+        options = {"plugins_dir": plugins_dir} if plugins_dir is not None else {}
+        removed = installed_plugin_removal(manifest.name, manifest.path, **options)
         if removed is not None:
             error = f"removed from the Hermes plugin catalog: {removed.reason or 'no reason recorded'}"
             return _placeholder(error, logging.WARNING, "Refusing to load plugin '%s' — %s; run `hermes plugins remove`",

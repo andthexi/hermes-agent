@@ -210,8 +210,46 @@ own agent's environment and is validated and published alone.
 
 Plugin selection changes, including pack enables, use the same admission
 transaction. PM reads the latest selection under its shared lock before applying
-each change. A failed candidate does not replace the selected environment or
-silently disable other plugins. If preparation succeeds, a running Hermes process
+each change. For each home, proposed raw enabled/disabled edits are applied before
+load transforms, without replacing other `plugins` settings. The shared config
+composer freezes the explicitly selected winning transformer roster: inherited
+plugins contribute dependency members but do not become additional transformers.
+Ordinary plugins, the active memory provider, and default-on model-provider plugins
+are selected from that effective view, with aliases and disabled-wins rules intact.
+Raw configuration readers, persistence, and compare-and-swap remain separate;
+inherited selections are never written into `config.yaml`. Effective selection is
+recomputed on each request, even when only an external policy file changes.
+
+Before publishing a selection or an active staged-plugin update, PM recomposes the
+exact raw proposal against the original staged source, then rechecks selected dependency
+members, their owning profile/plugin identities, and native dependency input stamps.
+Unchanged YAML bytes do not hide changed external policy, transform declarations, or
+member requirements. A changed effective dependency selection or callback failure refuses
+publication before writing its journal, raw config, installed tree, or environment selection.
+An inactive staged update still avoids inspecting unrelated dependency declarations, but
+cannot silently become active during preparation.
+
+Fresh config publication composes the client-adopted raw settings, including configured
+transform isolation, as well as the proposed activation lists. A concurrent edit outside the
+raw selection is merged and recomposed before publication: unrelated answers survive, while
+an edit that changes effective dependency members requires a retry. Successful publication
+still writes only the raw activation, not transform-contributed entries.
+
+PM resolves and invokes only configuration callbacks, without ordinary plugin
+registration, `.env` parsing, or application/profile environment bootstrap. A
+configured `plugins.isolation: host` remains hosted for the whole transform chain,
+using the existing plugin-host callback protocol and a minimal noncredential
+environment bound to the explicit home/profile. Literal launchers and already
+resolved managed launchers are honored; a profile running elsewhere uses only the
+managed launcher. An unresolved `${VAR}` in `plugins.host.launcher` is refused
+before spawning: configure a literal or already-resolved managed launcher rather
+than relying on profile `.env` or ambient credential expansion. PM never drops a
+launcher or falls back to in-process execution to work around that refusal.
+Callback imports must be available in PM's independent runtime; missing application
+or plugin dependencies fail closed, not by expanding PM's dependency graph.
+Transform or effective-selection validation failures abort candidate selection
+without configuration or environment publication. A failed candidate does not
+replace the selected environment or silently disable other plugins. If preparation succeeds, a running Hermes process
 can still require a restart to activate the new environment.
 
 Ordinary Hermes application updates preserve user plugin directories. Explicit

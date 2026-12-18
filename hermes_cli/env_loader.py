@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import codecs
+import copy
 import hashlib
 import io
 import itertools
+import json
 import logging
 import os
 import sys
@@ -88,6 +90,7 @@ _RELEASED_BRIDGE_CLAIMS_BY_HOME: dict[str, dict[str, tuple[str, str]]] = {}
 # several hot modules, so without this the Bitwarden status line prints 3-5x per startup and the config
 # re-parse + ASCII sweep re-run each time (Bitwarden's own cache only saves the network call).
 _APPLIED_HOMES: set[str] = set()
+_SECRET_SOURCE_APPLIED_SIGNATURES_BY_HOME: dict[str, str] = {}
 _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
 # Leaf lock (nothing is taken under it): every write, pop or clear of a home's values and restore records holds
 # it, so a reader never sees half a change.
@@ -277,19 +280,20 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
     if worker_config_snapshot() is not None:
         return {}
     home_key = hermes_home_key(home)
-    if home_key in _APPLIED_HOMES:
+    try:
+        cfg = _load_secrets_config(home)
+    except Exception as exc:
+        from hermes_cli.config_transforms import ConfigTransformError
+        if isinstance(exc, ConfigTransformError):
+            raise
+        return {}
+    signature = _secret_config_signature(cfg)
+    if _secret_config_cached(home_key, cfg, signature):
         return get_secret_source_values(home)
-
-    # A retry must not keep serving a partial result after the source is removed, disabled, or can no
-    # longer be evaluated. Publish only the snapshot established by this attempt.
+    _APPLIED_HOMES.discard(home_key)
     with _SECRET_SOURCE_RECORD_LOCK:
         _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
         _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
-
-    try:
-        cfg = _load_secrets_config(home)
-    except Exception:
-        return {}
     if not cfg:  # removed: its earlier values are no longer applied, so stop masking them
         from agent.redact_secret_sources import publish_secret_source_values
 
@@ -336,6 +340,7 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
     # mixed report are still snapshotted below and can be used while the failed source recovers.
     if all(src.result.ok for src in report.sources):
         _APPLIED_HOMES.add(home_key)
+        _SECRET_SOURCE_APPLIED_SIGNATURES_BY_HOME[home_key] = signature
     # Same ownership bookkeeping as the process-global path: a name this profile's source supplied — applied,
     # or skipped because the private mapping already had it — is a source-owned name the routed-child scrub
     # must know about, or a sibling still inherits the launch value for it (review on f5f88d5058).
@@ -365,6 +370,7 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
     (#102041)."""
     if hermes_home is None:
         _APPLIED_HOMES.clear()
+        _SECRET_SOURCE_APPLIED_SIGNATURES_BY_HOME.clear()
         _SECRET_SOURCES.clear()
         _SOURCE_SUPPLIED_NAMES.clear()
         with _SECRET_SOURCE_RECORD_LOCK:
@@ -376,6 +382,7 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
         return
     home_key = hermes_home_key(hermes_home)
     _APPLIED_HOMES.discard(home_key)
+    _SECRET_SOURCE_APPLIED_SIGNATURES_BY_HOME.pop(home_key, None)
     with _SECRET_SOURCE_RECORD_LOCK:
         _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
         _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
@@ -1308,27 +1315,46 @@ def _publish_staged_env(staged: dict, environ_before: dict) -> None:
             _release_bridge_claim(name)
 
 
+def _retain_secret_snapshot_after_read_failure(home_key: str, config: dict) -> bool:
+    from hermes_cli.config_read_errors import FailedConfigRead
+
+    return isinstance(config, FailedConfigRead) and (home_key in _SECRET_SOURCE_VALUES_BY_HOME or not config)
+
+
+def _secret_config_cached(home_key: str, config: dict, signature: str) -> bool:
+    return (_retain_secret_snapshot_after_read_failure(home_key, config)
+            or home_key in _APPLIED_HOMES and _SECRET_SOURCE_APPLIED_SIGNATURES_BY_HOME.get(home_key) == signature)
+
+
+def _secret_config_signature(config: dict) -> str:
+    return hashlib.sha256(json.dumps(config, sort_keys=True, separators=(",", ":"),
+                                     default=str).encode()).hexdigest()
+
+
 def _apply_external_secret_sources(home_path: Path) -> None:
     """Pull secrets from every enabled external source into env — AFTER dotenv (sources need .env bootstrap
     tokens), BEFORE Hermes reads credentials; failures never block startup. Precedence/conflicts/provenance
     live in ``registry.apply_all``; this wrapper owns the once-per-home guard, the post-apply ASCII sweep,
     the ``_SECRET_SOURCES`` map and status lines."""
     home_key = hermes_home_key(home_path)
-    if home_key in _APPLIED_HOMES:
-        return
-
-    # Neither early return marks the home applied: a malformed config.yaml would otherwise permanently
-    # disable secret loading for this process, and an unmarked home picks up a config change on the next
-    # load (the signature-cached read is cheap).
     try:
         cfg = _load_secrets_config(home_path)
-    except Exception:
-        # See #40597.
+    except Exception as exc:
+        from hermes_cli.config_transforms import ConfigTransformError
+        if isinstance(exc, ConfigTransformError):
+            raise
         return
+    signature = _secret_config_signature(cfg)
+    if _secret_config_cached(home_key, cfg, signature):
+        return
+    _APPLIED_HOMES.discard(home_key)
     # No source configured / enabled any more: whatever one wrote earlier is no longer backed (#126982
     # review). A config READ failure above keeps them — fail-open, same as the fetch-failure path below.
     if not cfg:
         _revoke_secret_source_writes(home_path, keep=lambda _name, _source: False)
+        with _SECRET_SOURCE_RECORD_LOCK:
+            _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
+            _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
         _publish_live_source_values(home_key, home_path, {})
         return
 
@@ -1338,6 +1364,9 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     any_enabled = any(isinstance(v, dict) and v.get("enabled") is True for v in cfg.values())
     if not any_enabled:
         _revoke_secret_source_writes(home_path, keep=lambda _name, _source: False)
+        with _SECRET_SOURCE_RECORD_LOCK:
+            _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
+            _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
         _publish_live_source_values(home_key, home_path, {})
         return
 
@@ -1383,6 +1412,7 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     # startup don't re-fetch / re-print (error retries are opt-in via reset_secret_source_cache()).
     # Marking AFTER the attempt keeps the earlier failure paths retryable.
     _APPLIED_HOMES.add(home_key)
+    _SECRET_SOURCE_APPLIED_SIGNATURES_BY_HOME[home_key] = signature
 
     if report.applied_any:
         _sanitize_loaded_credentials()  # vault values carry the same copy-paste corruption risk as .env
@@ -1544,33 +1574,65 @@ def _remediation_hint(source_name: str, error_kind, secrets_cfg: dict, *, scope:
         return ""
 
 
-def _load_secrets_config(home_path: Path) -> dict:
-    """Read just the ``secrets:`` section of config.yaml, isolated so a malformed config can't break dotenv."""
-    from hermes_cli.config_backend import config_exists, read_config_doc_readonly
+def _read_secret_user_config(home_path: Path) -> dict:
+    from hermes_cli import config
+    from hermes_cli.config_backend import read_config_doc_readonly
+    from hermes_cli.config_effective import _LAST_GOOD_USER_RAW, _recover_user_raw
+    from hermes_cli.config_read_errors import FailedConfigRead
 
     config_path = home_path / "config.yaml"
-    if not config_exists(config_path):
-        return {}
-    # Prefer the shared raw-config cache: this is the first config.yaml read of a normal startup, so
-    # populating it lets main.py's early bridge and hermes_logging reuse one parse instead of 3-4.
-    # read_raw_config() reads get_config_path(), which follows a routed task's home override, so it
-    # is only this home's config when that path is ours; a routed task asking for the launch home
-    # would otherwise get its own profile's secrets: section.
-    if home_path == _process_hermes_home():
-        try:
-            from hermes_cli.config import get_config_path, read_raw_config
-
-            if get_config_path() == config_path:
-                data = read_raw_config() or {}
-                return data.get("secrets") or {}
-        except Exception:
-            pass
-    # Routed profiles re-enter their scope on every poll/turn; only re-parse after the file changed.
     try:
-        data = read_config_doc_readonly(config_path) or {}
-    except Exception:
+        if home_path == _process_hermes_home() and config.get_config_path() == config_path:
+            data = config.read_raw_config()
+            if isinstance(data, FailedConfigRead):
+                raise data.read_error
+        else:
+            data = read_config_doc_readonly(config_path)
+        if data is not None and not isinstance(data, dict):
+            raise TypeError("config.yaml root is not a mapping")
+    except FileNotFoundError:
         return {}
-    return data.get("secrets") or {}
+    except Exception as exc:
+        logger.debug("Secret config read failed; recovering last-good user config", exc_info=True)
+        raw = _recover_user_raw(config_path, str(config_path), exc, include_raw_cache=True)
+        return FailedConfigRead(raw, error=exc)
+    raw = data or {}
+    _LAST_GOOD_USER_RAW[str(config_path)] = copy.deepcopy(raw)
+    return raw
+
+
+def _load_secrets_config(home_path: Path) -> dict:
+    """Read just the ``secrets:`` section of config.yaml, isolated so a malformed config can't break dotenv."""
+    from hermes_cli.config_backend import config_exists
+    from hermes_cli.config_read_errors import FailedConfigRead
+    from hermes_cli.config_transforms.cache import capture_transform
+    from hermes_cli.config_transforms.runtime import bootstrap_config, bootstrap_reads
+    from hermes_cli import config
+
+    bootstrap = bootstrap_config(home_path)
+    if bootstrap is not None:
+        return bootstrap.get("secrets") or {}
+    config_path = home_path / "config.yaml"
+    native_version = config._load_config_cache_sig(config_path)
+    raw = _read_secret_user_config(home_path) if config_exists(config_path) else {}
+    snapshot = capture_transform(config_path, raw, native_version, view="secrets", policy=())
+    data, transformed = snapshot.candidate.apply(raw, "load")
+    from hermes_cli.config import _expand_env_vars
+    from hermes_cli.managed_scope import apply_managed_overlay
+    from contextlib import nullcontext
+    from agent.runtime_scope import bind_state, scope_for_profile
+    from tui_gateway.launch_profile_policy import owner_secret_scope
+    # Building this profile's scope may hydrate sources; nested reads reuse this pass, not its callbacks.
+    with bootstrap_reads(home_path, data):
+        scope = nullcontext() if is_process_home(home_path) else bind_state(
+            scope_for_profile(home_path), secrets=owner_secret_scope(home_path), terminal=False)
+        with scope:
+            data = apply_managed_overlay(_expand_env_vars(data))
+    if transformed:
+        snapshot.validate(config_path, operation="load")
+    secrets = data.get("secrets")
+    secrets = secrets if isinstance(secrets, dict) else {}
+    return FailedConfigRead(secrets, error=raw.read_error) if isinstance(raw, FailedConfigRead) else secrets
 
 
 def _process_hermes_home() -> Path:

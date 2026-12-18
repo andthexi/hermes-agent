@@ -56,6 +56,10 @@ Hermes already ships these for plugin authors:
 - **Make LLM calls:** use `ctx.llm`, which comes with host-owned credentials and a fail-closed trust gate. See [Plugin LLM Access](../plugin-llm-access.md).
 :::
 
+## Root-home configuration hooks
+
+Configuration customization is operator-owned code at `<root Hermes home>/config_transforms/__init__.py`, not a plugin registration surface. `CONFIG_TRANSFORMS_VERSION = 2` identifies the root-home, selected-profile and raw-preserve save-context contract. Version 1's plugin roster/composition/host callbacks are retired; ordinary plugin discovery, registration and isolation are unchanged. See [Root-home configuration hooks](../config-transforms.md) for lifecycle, dependency caching, PM execution and migration details.
+
 ## Portable Agent Plugins v1 packages
 
 Hermes can also install and load directory packages that target the Agent

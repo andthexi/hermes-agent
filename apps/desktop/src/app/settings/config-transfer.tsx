@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import type { RefObject } from 'react'
 
 import { Button } from '@/components/ui/button'
-import { getHermesConfigDefaults, getHermesConfigRecord, saveHermesConfig } from '@/hermes'
+import { getHermesConfigRecord, retainConfigReadOrigin, saveHermesConfigRaw } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { confirmInScope } from '@/store/confirm'
@@ -25,7 +25,7 @@ export function useConfigTransfer(importInputRef: RefObject<HTMLInputElement | n
 
   const exportConfig = async () => {
     try {
-      const cfg = await getHermesConfigRecord(scope)
+      const cfg = await getHermesConfigRecord(scope, { rawSource: true })
       const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: 'application/json' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -59,7 +59,12 @@ export function useConfigTransfer(importInputRef: RefObject<HTMLInputElement | n
     }
 
     try {
-      await saveHermesConfig(await getHermesConfigDefaults(scope), scope)
+      const raw = await getHermesConfigRecord(scope, { rawSource: true })
+      const reset = Object.hasOwn(raw, '_config_version') ? { _config_version: raw._config_version } : {}
+      const result = await saveHermesConfigRaw(retainConfigReadOrigin(reset, raw), scope)
+      if (!result.ok) {
+        throw new Error(t.settings.resetFailed)
+      }
       triggerHaptic('success')
       onConfigSaved?.()
     } catch (err) {

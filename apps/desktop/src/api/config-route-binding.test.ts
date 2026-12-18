@@ -6,6 +6,7 @@ import {
   peekConfigReadOrigin,
   retainConfigReadOrigin,
   saveHermesConfig,
+  saveHermesConfigRaw,
   setApiRequestConnection,
   setApiRequestProfile
 } from '@/hermes'
@@ -31,6 +32,19 @@ describe('config read/write route binding', () => {
     setApiRequestProfile(null)
     vi.restoreAllMocks()
     Reflect.deleteProperty(window, 'hermesDesktop')
+  })
+
+  it('keeps an exact raw export and reset on the gateway that served the read', async () => {
+    setApiRequestConnection('connection-a')
+    setApiRequestProfile('worker')
+    const raw = await getHermesConfigRecord(undefined, { rawSource: true })
+    setApiRequestConnection('connection-b')
+    await saveHermesConfigRaw(retainConfigReadOrigin({ _config_version: 12 }, raw))
+    expect(api.mock.calls.map(([request]) => request)).toEqual([
+      { connectionId: 'connection-a', profile: 'worker', path: '/api/config?raw_source=true' },
+      { connectionId: 'connection-a', profile: 'worker', path: '/api/config/raw', method: 'PUT',
+        body: { yaml_text: '{"_config_version":12}' } }
+    ])
   })
 
   it('config record read from A cannot be written to B after primary changes', async () => {

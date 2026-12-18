@@ -67,7 +67,7 @@ def _bytes_or_none(path: Path) -> Optional[bytes]:
 def read_home_selection(home: Path) -> Optional[dict[str, Any]]:
     """The plugin/memory selection a home's config.yaml declares (None: no config yet).
 
-    The public reader for anything that must agree with what PM installs for that home.
+    The raw reader for persistence and compare-and-swap; dependency selection composes separately.
     An unreadable selection raises rather than shrinking the next dependency generation;
     empty YAML is an explicit empty configuration, as in the CLI loader.
     """
@@ -114,6 +114,11 @@ def _parse_home_selection(config_path: Path, read_config_doc) -> Optional[dict[s
         raise ValueError(f"could not read plugin selection: {config_path}") from exc
     except YAMLError as exc:
         raise ValueError(f"could not parse plugin selection: {config_path}") from exc
+    return _validate_home_selection(config, config_path)
+
+
+def _validate_home_selection(config: Any, config_path: Path) -> dict[str, Any]:
+    """The same dependency-selection shape is required of raw and transformed documents."""
     if config is None:
         return {}
     if not isinstance(config, dict):
@@ -325,8 +330,9 @@ def enabled_plugins_ordered(*, proposed_home=None, enabled=None, disabled=None,
 
 def enabled_selection(*, proposed_home=None, enabled=None, disabled=None, installing: Path | None = None,
                       skip_invalid_secondary: bool = False,
-                      staged: Path | None = None) -> dict[Path, list[tuple[str, Optional[Path]]]]:
-    """plugins_dir → ordered ``(entry, tree)`` selection (:func:`_enabled_from_config`), per home. Keyed by the
+                      staged: Path | None = None,
+                      proposed_config: dict[str, Any] | None = None) -> dict[Path, list[tuple[str, Optional[Path]]]]:
+    """plugins_dir → ordered effective ``(entry, tree)`` selection (:func:`_enabled_from_config`), per home. Keyed by the
     PLUGINS DIR (where the member dirs live), not the home itself.
 
     The ACTIVE MEMORY PROVIDER joins its home's list: providers install
@@ -336,7 +342,9 @@ def enabled_selection(*, proposed_home=None, enabled=None, disabled=None, instal
     the active environment or disabling an existing provider.
 
     *staged* is the tree about to replace *installing*: default-on model-provider status is then
-    judged on its manifest, so an update that changes ``kind`` is selected as it will be after the swap."""
+    judged on its manifest, so an update that changes ``kind`` is selected as it will be after the swap.
+    *proposed_config* supplies the complete raw proposal only for *proposed_home*, including settings
+    adopted when its config is first created. It is detached before activation edits and composition."""
     from hermes_cli.plugin_identity import one_bundled_walk
     out: dict[Path, list[tuple[str, Optional[Path]]]] = {}
     homes = dependency_homes()
@@ -353,7 +361,11 @@ def enabled_selection(*, proposed_home=None, enabled=None, disabled=None, instal
                 continue
             config = config or {}
             if proposed_home is not None and home.resolve() == Path(proposed_home).resolve():
-                config = {**config, "plugins": {"enabled": list(enabled or ()), "disabled": list(disabled or ())}}
+                if proposed_config is not None:
+                    config = _validate_home_selection(copy.deepcopy(proposed_config), home / "config.yaml")
+                config = {**config, "plugins": {**(config.get("plugins") or {}),
+                                               "enabled": list(enabled or ()), "disabled": list(disabled or ())}}
+            config = effective_home_selection(home, config)
             selected = _enabled_from_config(config, home / "plugins", installing)
             provider = _provider_from_config(home, config, installing=installing)
             if provider and provider not in {name for name, _tree in selected}:
@@ -367,6 +379,21 @@ def enabled_selection(*, proposed_home=None, enabled=None, disabled=None, instal
                 out[home / "plugins"] = selected
     cache.store(homes)
     return out
+
+
+def effective_home_selection(home: Path, config: dict[str, Any]) -> dict[str, Any]:
+    """Detached effective dependency config for an explicit home and proposed raw document.
+
+    The fixed root hook is recomputed in a composition-local runtime. Staged plugin
+    source never becomes configuration code; staging still governs native member selection.
+    Raw readers and writers continue to use :func:`read_home_selection`.
+    """
+    from hermes_cli.config_transforms.dependencies import compose_dependency_config
+    from pm.environments import dependency_home_root
+
+    profile = "default" if home.resolve() == dependency_home_root().resolve() else home.name
+    effective = compose_dependency_config(home, config, profile=profile)
+    return _validate_home_selection(effective, home / "config.yaml")
 
 
 def _model_provider_manifest_name(plugin_dir: Path, *, nested: bool = False) -> Optional[str]:
@@ -460,7 +487,7 @@ def is_active_model_provider_dir(source_dir: Path, target_dir: Path) -> bool:
     manifest_name = _model_provider_manifest_name(source_dir, nested=nested)
     if manifest_name is None:
         return False
-    config = read_home_selection(home) or {}
+    config = effective_home_selection(home, read_home_selection(home) or {})
     key = f"model-providers/{target_dir.name}" if nested else manifest_name
     return not _model_provider_disabled(target_dir, key, manifest_name, config)
 

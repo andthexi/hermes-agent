@@ -93,20 +93,30 @@ def write_catalog_sidecar(target: Path, entry: PluginCatalogEntry, sha: Optional
     )
 
 
-def _install_record(plugin_dir: Path) -> Optional[dict]:
+def _install_record(plugin_dir: Path, *, plugins_dir: Path | None = None) -> Optional[dict]:
     """The installer-owned ``.install-metadata.json`` record for a dir under the plugins dir, else ``None``.
     The parent is compared as a directory: discovery records a linked profile's plugins under its resolved
     directory, while the plugins dir is spelled through the name the profile was opened by."""
-    from hermes_cli.plugins_cmd import PluginOperationError, _plugins_dir, _read_install_metadata
-    plugins_dir = _plugins_dir()
+    read_metadata = None
+    if plugins_dir is None:
+        from hermes_cli.plugins_cmd import PluginOperationError, _plugins_dir, _read_install_metadata
+        plugins_dir = _plugins_dir()
+        read_metadata = _read_install_metadata
     # Canonical paths, not samefile: a filesystem that reports file id 0 (FAT) gives every directory one id.
     if plugin_dir.parent != plugins_dir and (os.path.normcase(os.path.realpath(plugin_dir.parent))
                                              != os.path.normcase(os.path.realpath(plugins_dir))):
         return None
-    try:
-        record = _read_install_metadata().get(plugin_dir.name)
-    except PluginOperationError:
-        return None
+    if read_metadata is None:
+        try:
+            metadata = json.loads((plugins_dir / ".install-metadata.json").read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return None
+        record = metadata.get(plugin_dir.name) if isinstance(metadata, dict) else None
+    else:
+        try:
+            record = read_metadata().get(plugin_dir.name)
+        except PluginOperationError:
+            return None
     return record if isinstance(record, dict) else None
 
 
@@ -378,13 +388,14 @@ def install_catalog_entry(entry: PluginCatalogEntry, *, force: bool, ref: Option
     return target, manifest, installed_name
 
 
-def installed_plugin_removal(name: str, plugin_dir) -> Optional[RemovedEntry]:
+def installed_plugin_removal(name: str, plugin_dir, *, plugins_dir: Path | None = None) -> Optional[RemovedEntry]:
     """Kill-list verdict for an INSTALLED plugin (manifest name, dir name, catalog name or recorded
     source), or ``None``. A record carrying ``allow_removed`` (the user bypassed the list at install) is
     honoured; the check is offline (in-tree list + cached live copy) so load time never blocks on the
     catalog host."""
     plugin_dir = Path(plugin_dir) if plugin_dir else None
-    record = (_install_record(plugin_dir) if plugin_dir else None) or {}
+    options = {"plugins_dir": plugins_dir} if plugins_dir is not None else {}
+    record = (_install_record(plugin_dir, **options) if plugin_dir else None) or {}
     if record.get("allow_removed") is True:
         return None
     block = record.get("catalog") if isinstance(record.get("catalog"), dict) else {}

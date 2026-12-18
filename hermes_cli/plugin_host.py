@@ -124,6 +124,8 @@ class PluginHost:
                 and self._proc is not None and self._proc.poll() is None)
 
     def _build_base_context(self) -> contextvars.Context:
+        from hermes_cli.config_transforms.runtime import bootstrap_config, bootstrap_reads
+        bootstrap = bootstrap_config(self._home)
         # A fresh context, not a copy of whichever caller created the host: requests with no
         # caller (a ``spawn_task`` loop) must not inherit that caller's session or approvals.
         context = contextvars.Context()
@@ -133,7 +135,9 @@ class PluginHost:
             set_hermes_home_override(self._home)
             from agent.secret_scope import build_profile_secret_scope, is_multiplex_active, set_secret_scope
             if is_multiplex_active():
-                set_secret_scope(build_profile_secret_scope(self._home), profile_home=str(self._home))
+                from contextlib import nullcontext
+                with bootstrap_reads(self._home, bootstrap) if bootstrap is not None else nullcontext():
+                    set_secret_scope(build_profile_secret_scope(self._home), profile_home=str(self._home))
 
         context.run(bind)
         return context
@@ -147,6 +151,8 @@ class PluginHost:
         return launcher_for(self._home, own)
 
     def _env(self, own: bool, templates: Optional[dict[str, str]], launcher: list) -> dict[str, str]:
+        from hermes_cli.config_transforms.runtime import bootstrap_config, bootstrap_reads
+        bootstrap = bootstrap_config(self._home)
         from hermes_cli.plugin_isolation import home_moved_refusal, lending_launcher
         # Building the env reads the provider registry (the child-env builder's blocklist, at its first import or
         # the registry's first read) and scans the home's provider plugins for ambient credentials; either imports
@@ -154,16 +160,18 @@ class PluginHost:
         if (moved := home_moved_refusal(self._home)) is not None:
             raise PluginHomeMoved(moved)
 
-        def build() -> dict[str, str]:  # imported here too: a first import reads the registry for the bound home
-            with lending_launcher(launcher):  # and that read can run a cold provider extraction
+        def build() -> dict[str, str]:
+            from contextlib import nullcontext
+            with (bootstrap_reads(self._home, bootstrap) if bootstrap is not None else nullcontext()), lending_launcher(launcher):
                 from terminal_backends.local import served_profile_child_env
                 return served_profile_child_env(target_home=self._home, inherit_credentials=True, own_profile=own,
                                                 template_env=templates)
 
         env = self._base_context.run(build)
 
-        def ambient() -> dict[str, str]:  # a cold provider extraction here runs under this start's launcher
-            with lending_launcher(launcher):
+        def ambient() -> dict[str, str]:
+            from contextlib import nullcontext
+            with (bootstrap_reads(self._home, bootstrap) if bootstrap is not None else nullcontext()), lending_launcher(launcher):
                 return _hosted_ambient_credentials(self._home, own, templates)
 
         # The build read through the name too, and the scan rereads the plugin dirs once their stamps are due.

@@ -774,8 +774,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    code = (extract_profiles_main(sys.argv[2], sys.argv[3]) if sys.argv[1:2] == ["--extract-profiles"]
-            else main())
+    entrypoint = {
+        "--extract-profiles": lambda: extract_profiles_main(sys.argv[2], sys.argv[3]),
+    }.get(sys.argv[1] if len(sys.argv) > 1 else "", main)
+    code = entrypoint()
     sys.stderr.flush()
     # A plugin thread stuck in a handler must not keep the host alive once Hermes has gone.
     os._exit(code)

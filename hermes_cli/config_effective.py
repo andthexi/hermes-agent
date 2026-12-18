@@ -21,6 +21,7 @@ managed service), live there only, and a named profile's copy may be stale or an
 from __future__ import annotations
 
 import copy
+import logging
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -31,6 +32,13 @@ from hermes_cli.config_backend import (
     config_cache_version_or_none, read_config_doc, user_config_ignored, versioned_cache_entry)
 from hermes_cli.config_env_refs import env_snapshot_current, one_override_scope_per_read
 from hermes_cli.config_read_errors import FailedConfigRead, _warn_config_parse_failure, section_mapping
+from hermes_cli.config_transforms import ConfigTransformError
+from hermes_cli.config_transforms.cache import (
+    TransformSnapshot, capture_transform, cached_transform_current,
+    _last_good_empty_mapping, _record_last_good_empty_mapping, _resolve_empty_mapping_kind,
+)
+
+logger = logging.getLogger(__name__)
 
 # path -> raw user mapping from the last successful parse in this process; served (through the
 # normal pipeline) when the file is later found mid-edit as broken YAML.
@@ -61,31 +69,37 @@ def _record_parsed_user_raw(config_path: Path, path_key: str, user_sig: tuple[An
 
 def _store_effective_cache(path_key: str, cache_sig: Optional[tuple[Any, ...]], effective: dict[str, Any],
                            env_snapshot: dict[str, Any], root_is_mapping: Optional[bool],
-                           recovered: bool, backup: bool) -> None:
+                           recovered: bool, backup: bool, transform_snapshot: TransformSnapshot, *,
+                           transformed_empty_mapping: bool) -> None:
     if not backup:
         return
+    if not recovered and root_is_mapping is not False:
+        _record_last_good_empty_mapping(Path(path_key), transform_snapshot,
+                                        transformed_empty_mapping=transformed_empty_mapping)
     # A recovered result is never cached under the corrupt file's signature: a later
     # ``fail_closed`` caller must still see the parse error, not a cache hit.
     if cache_sig is not None and not recovered:
         _EFFECTIVE_CACHE[path_key] = (
-            *cache_sig, copy.deepcopy(effective), env_snapshot, root_is_mapping,
+            *cache_sig, copy.deepcopy(effective), env_snapshot, root_is_mapping, transform_snapshot,
         )
     else:
         _EFFECTIVE_CACHE.pop(path_key, None)
 
 
 def _effective_cache_hit(
-    path_key: str, cache_sig: tuple[Any, ...],
+    path_key: str, cache_sig: tuple[Any, ...], *, policy: tuple[Any, ...],
 ) -> Optional[tuple[dict[str, Any], dict[str, Any], Optional[bool]]]:
     """``(effective, env_snapshot, root_is_mapping)`` cached for ``path_key`` while ``cache_sig``
     and every referenced env value still match, else ``None``. Never mutate ``effective``."""
     payload = versioned_cache_entry(_EFFECTIVE_CACHE, path_key, cache_sig)
-    if payload is None or not env_snapshot_current(payload[1]):
+    if (payload is None or not env_snapshot_current(payload[1])
+            or not cached_transform_current(payload, Path(path_key), "effective", policy)):
         return None
     return payload[0], payload[1], payload[2]
 
 
-def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool) -> Optional[dict[str, Any]]:
+def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool, *,
+                            policy: tuple[Any, ...]) -> Optional[dict[str, Any]]:
     """A copy of the cached effective config without taking ``_CONFIG_LOCK``, or ``None``.
 
     Same publication contract as ``_load_config_impl``: entries are replaced as whole tuples, so a
@@ -93,7 +107,7 @@ def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool)
     root not yet checked as a mapping returns ``None`` so the locked path re-checks it."""
     if path_key not in _EFFECTIVE_CACHE or not (cache_sig := _config._load_config_cache_sig(config_path)[1]):
         return None
-    if (hit := _effective_cache_hit(path_key, cache_sig)) is None:
+    if (hit := _effective_cache_hit(path_key, cache_sig, policy=policy)) is None:
         return None
     effective, _, root_is_mapping = hit
     return None if fail_closed and root_is_mapping is not True else copy.deepcopy(effective)
@@ -132,6 +146,16 @@ def _recover_user_raw(
     return copy.deepcopy(raw) if want_deepcopy else raw
 
 
+def _check_effective_root(config_path: Path, fail_closed: bool,
+                          root_is_mapping: Optional[bool]) -> Optional[bool]:
+    if not fail_closed or root_is_mapping is True:
+        return root_is_mapping
+    loaded = read_config_doc(config_path)
+    if loaded is not None and not isinstance(loaded, dict):
+        raise TypeError("config.yaml root is not a mapping")
+    return True
+
+
 @one_override_scope_per_read
 def load_user_config_effective(config_path: Optional[Path] = None, *, fail_closed: bool = False,
                                backup: bool = True, allow_backup: Optional[bool] = None) -> dict[str, Any]:
@@ -153,6 +177,10 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
 
     # A frozen-policy worker is detached from the profile's files: the owner-supplied
     # snapshot IS the user layer (same seam load_config / read_raw_config honour).
+    from hermes_cli.config_transforms.runtime import bootstrap_config
+    bootstrap = bootstrap_config(config_path.parent if config_path is not None else None)
+    if bootstrap is not None:
+        return _effective(bootstrap)
     snapshot = worker_config_snapshot()
     if snapshot is not None:
         return _effective(snapshot)
@@ -161,27 +189,31 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
     if config_path is None:
         config_path = _config.get_config_path()
     path_key = str(config_path)
-    if (warm := _unlocked_effective_hit(config_path, path_key, fail_closed)) is not None:
+    policy = (fail_closed, backup, allow_backup)
+    if (warm := _unlocked_effective_hit(config_path, path_key, fail_closed, policy=policy)) is not None:
         return warm
     with _config._CONFIG_LOCK:
         user_sig, cache_sig = _config._load_config_cache_sig(config_path)
-        if cache_sig is not None and (hit := _effective_cache_hit(path_key, cache_sig)) is not None:
+        if cache_sig is not None and (hit := _effective_cache_hit(path_key, cache_sig, policy=policy)) is not None:
             effective, env_snapshot, root_is_mapping = hit
-            if fail_closed and root_is_mapping is not True:
-                # A previous non-strict read may have erased an invalid YAML root.
-                loaded = read_config_doc(config_path)
-                if loaded is not None and not isinstance(loaded, dict):
-                    raise TypeError("config.yaml root is not a mapping")
-                if backup:
-                    _EFFECTIVE_CACHE[path_key] = (*cache_sig, effective, env_snapshot, True)
+            _check_effective_root(config_path, fail_closed, root_is_mapping)
             return copy.deepcopy(effective)
 
         raw: dict[str, Any] = {}
+        empty_mapping = False
+        unknown_empty_kind = False
         recovered = False
         root_is_mapping: Optional[bool] = True if user_sig is None else None
         raw_hit = _config._raw_config_cache_hit(path_key, user_sig) if user_sig is not None else None
+        read_failure = None
         if raw_hit is not None:
             raw = copy.deepcopy(raw_hit)  # one parse per process, shared with read_raw_config()
+            if not raw:
+                provenance = _last_good_empty_mapping(config_path)
+                if provenance is not None and provenance.native_version[0] == user_sig:
+                    empty_mapping, root_is_mapping = True, True
+                else:
+                    unknown_empty_kind = True
             if backup:
                 _LAST_GOOD_USER_RAW[path_key] = copy.deepcopy(raw)
         elif user_sig is not None:
@@ -191,28 +223,36 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
                 if fail_closed:
                     raise
                 raw, recovered = _recover_user_raw(config_path, path_key, exc), True
+                read_failure = exc
             else:
                 root_is_mapping = loaded is None or isinstance(loaded, dict)
                 if fail_closed and not root_is_mapping:
                     raise TypeError("config.yaml root is not a mapping")
                 raw = loaded if isinstance(loaded, dict) else {}
+                empty_mapping = isinstance(loaded, dict) and not raw
                 _record_parsed_user_raw(config_path, path_key, user_sig, raw, backup, allow_backup=allow_backup)
 
-        if fail_closed and root_is_mapping is None:
-            # Raw-config cache hits contain only normalized dicts, not the root shape.
-            loaded = read_config_doc(config_path)
-            if loaded is not None and not isinstance(loaded, dict):
-                raise TypeError("config.yaml root is not a mapping")
-            root_is_mapping = True
-
+        root_is_mapping = _check_effective_root(config_path, fail_closed, root_is_mapping)
+        transform_snapshot = capture_transform(config_path, raw, (user_sig, cache_sig), view="effective", policy=policy)
+        empty_mapping, root_is_mapping = _resolve_empty_mapping_kind(
+            config_path, transform_snapshot, unknown_empty_kind, empty_mapping, root_is_mapping)
+        raw, transformed = transform_snapshot.candidate.apply(raw, "load")
         env_snapshot = _config._env_ref_snapshot(raw)
         managed = managed_scope.load_managed_config()
         if managed:
             _config._env_ref_snapshot(managed, env_snapshot)
         effective = _effective(raw)
+        transform_snapshot.validate(config_path, operation="load")
+        if not env_snapshot_current(env_snapshot):
+            raise ConfigTransformError("root config_transforms", "load", "referenced environment changed during expansion")
+        if not transform_snapshot.cacheable:
+            cache_sig = None
         # A ``backup=False`` read leaves the shared caches untouched so a later default read of
         # the active home still writes its last-good copy.
-        _store_effective_cache(path_key, cache_sig, effective, env_snapshot, root_is_mapping, recovered, backup)
+        _store_effective_cache(path_key, cache_sig, effective, env_snapshot, root_is_mapping, recovered, backup,
+                               transform_snapshot, transformed_empty_mapping=empty_mapping and transformed)
+        if read_failure is not None and transformed:
+            return FailedConfigRead(effective, error=read_failure)
         return effective
 
 

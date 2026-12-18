@@ -99,8 +99,7 @@ import { useSettingDeepLink } from './use-setting-deep-link'
 import { VoiceDesktopRows } from './voice-desktop-rows'
 import { useVoiceKindsCopy } from './voice-kinds-copy'
 
-// One display name per engine, on every surface and in every locale (brand names stay as-is);
-// Auto and Voice Chat are words, so the picker swaps in their translated labels.
+// One display name per engine, on every surface and in every locale (brand names stay as-is).
 const VOICE_MODE_LABELS = {
   auto: 'Auto',
   chained: 'Chained',
@@ -464,8 +463,8 @@ function ConfigSettingsInner({
   const redesign = usePortalShell()
   const compactAgent = redesign && agentLayout
   const agentCopy = useAgentSettingsEditorCopy()
-  const voiceKinds = useVoiceKindsCopy()
   const agentRows = useAgentSettingsLayoutCopy().rows
+  const voiceKinds = useVoiceKindsCopy()
   const requestScope = useSettingsRequestScope(scopeProfile)
   const editsActiveAgent = useSettingsEditsActiveAgent(scopeProfile)
   const c = t.settings.config

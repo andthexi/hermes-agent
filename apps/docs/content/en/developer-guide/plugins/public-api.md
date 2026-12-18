@@ -37,6 +37,8 @@ with a name allows that one name only.
 | `agent.memory_provider` | whole module | developer-guide / plugins docs |
 | `agent.secret_scope` | whole module | developer-guide / plugins docs |
 | `agent.secret_sources.base` | whole module | developer-guide / plugins docs |
+| `agent.secret_sources.registry` | `get_source` | developer-guide / plugins docs |
+| `hermes_cli.config_transforms` | `CONFIG_TRANSFORMS_VERSION` | developer-guide / plugins docs |
 | `agent.subagent_lifecycle` | whole module | developer-guide / plugins docs |
 | `agent.terminal_env_provider` | whole module | developer-guide / plugins docs |
 | `agent.transports` | whole module | developer-guide / plugins docs |

@@ -375,7 +375,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
       query.set('connection', activeConnectionId)
     }
 
-    navigate(`${SETTINGS_ROUTE}?${query}`)
+    void navigate(`${SETTINGS_ROUTE}?${query}`)
   }
 
   // MCP moved out of Settings into Capabilities. Keep old `/settings?tab=mcp`

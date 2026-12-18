@@ -80,8 +80,36 @@ def _env_write_errors(log_msg: str):
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
+def _read_raw_source_config(profile: Optional[str]) -> dict[str, Any]:
+    """Strict raw document for export: no expansion, profile hydration or transforms."""
+    from hermes_cli.config import get_config_path
+    from hermes_cli.config_backend import read_config_doc_readonly
+    from hermes_cli.web_server_profiles import _is_current_profile, _resolve_profile_dir
+
+    path = get_config_path() if _is_current_profile(profile) else _resolve_profile_dir((profile or "").strip()) / "config.yaml"
+    try:
+        source = read_config_doc_readonly(path)
+    except FileNotFoundError:
+        return {}
+    if source is None:
+        return {}
+    if not isinstance(source, dict):
+        raise ValueError("raw config root is not a mapping")
+    return source
+
+
 @config_router.get("/api/config")
-async def get_config(profile: Optional[str] = None, include_defaults: bool = True):
+async def get_config(profile: Optional[str] = None, include_defaults: bool = True, raw_source: bool = False):
+    if raw_source:
+        import hermes_yaml as yaml
+        try:
+            return await asyncio.to_thread(_read_raw_source_config, profile)
+        except ConfigBackendUnavailable:
+            raise HTTPException(status_code=503, detail="Raw configuration source is unavailable; retry later.") from None
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="Raw configuration source is not readable.") from None
+        except (OSError, TypeError, ValueError, yaml.YAMLError):
+            raise HTTPException(status_code=422, detail="Raw configuration source is malformed; repair config.yaml.") from None
     # _profile_scope blocks on the process-wide _SKILLS_PROFILE_LOCK and
     # load_config() reads from disk; a slow lock-holder on the event loop froze
     # the whole gateway for >1s. asyncio.to_thread copies the contextvar

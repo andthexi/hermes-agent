@@ -25,7 +25,10 @@ def test_hydration_reset_and_snapshot_share_canonical_home_key(tmp_path, monkeyp
         "secrets:\n  homekeyprobe:\n    enabled: true\n", encoding="utf-8"
     )
     alias = tmp_path / "alternate-spelling"
+    alias.mkdir()
+    (alias / "config.yaml").write_bytes((home / "config.yaml").read_bytes())
     canonical = hermes_home_key(home)
+    # Equivalent spellings read the same source document before the signature-cache lookup.
     # Exercise the consumer contract independent of host filesystem case rules.
     monkeypatch.setattr(env_loader, "hermes_home_key", lambda _home: canonical, raising=False)
     monkeypatch.delenv("HOME_KEY_PROBE_TOKEN", raising=False)

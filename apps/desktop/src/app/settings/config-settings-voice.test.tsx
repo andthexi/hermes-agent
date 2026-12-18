@@ -6,8 +6,17 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
+import { I18nProvider } from '@/i18n'
 
 import type { ConfigSettings as ConfigSettingsType } from './config-settings'
+
+vi.mock('./live-voice-access', () => ({
+  LiveVoiceAccess: ({ onAuthChange, profile }: { onAuthChange: (key: string, value: string) => void; profile?: string }) => (
+    <button data-testid="live-auth-choice" onClick={() => onAuthChange('voice.gpt_live.auth', 'api_key')}>
+      {profile}
+    </button>
+  )
+}))
 
 // Settings > Voice provider pickers: the TTS options from the backend schema and the STT picker
 // built from the backend's Speech-to-Text rows. Kept apart from the autosave suite so their provider
@@ -80,6 +89,43 @@ function renderVoiceSettings() {
 }
 
 describe('ConfigSettings voice providers', () => {
+  it('localizes automatic and non-live voice picker labels while retaining engine brands', async () => {
+    getHermesConfigRecord.mockResolvedValue({ voice: { voice_chat_mode: 'auto' } })
+    getHermesConfigSchema.mockResolvedValue({
+      fields: { 'voice.voice_chat_mode': { type: 'select', options: ['auto', 'chained', 'gpt-live'] } }
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <I18nProvider configClient={null} initialLocale="fr">
+        <MemoryRouter>
+          <QueryClientProvider client={client}>
+            <ConfigSettings activeSectionId="voice" importInputRef={createRef<HTMLInputElement>()} />
+          </QueryClientProvider>
+        </MemoryRouter>
+      </I18nProvider>
+    )
+    const picker = await fieldCombobox('voice.voice_chat_mode')
+    await waitFor(() => expect(picker.textContent).toContain('Auto : direct si prêt'))
+    fireEvent.pointerDown(picker, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    expect(await screen.findByRole('option', { name: 'Voice Chat (pas en direct)' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'GPT-Live' })).toBeTruthy()
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+  })
+
+  it('keeps live-engine access on the owning field and marks only its auth choice explicit', async () => {
+    const config = { voice: { voice_chat_mode: 'auto', gpt_live: { auth: 'auto' } }, display: { skin: 'mono' } }
+    getHermesConfigRecord.mockResolvedValue(config)
+    getHermesConfigSchema.mockResolvedValue({
+      fields: { 'voice.voice_chat_mode': { type: 'select', options: ['auto', 'gpt-live'] } }
+    })
+    renderVoiceSettings()
+    fireEvent.click(await screen.findByTestId('live-auth-choice'))
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith(
+      { voice: { gpt_live: { auth: 'api_key' } } }, 'default'
+    ))
+    expect(saveHermesConfig.mock.calls.at(-1)?.[0]).not.toHaveProperty('display')
+  })
+
   // Radix Select calls scrollIntoView / pointer-capture APIs jsdom lacks.
   beforeAll(() => {
     for (const [name, value] of [

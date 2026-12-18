@@ -69,6 +69,8 @@ class PluginRegistration:
 class PluginLedgerMixin:
     _hooks: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
+    _predeclared_modules: dict[str, Any]
+    _running_plugin_host: Callable[[], Any]
 
     def _track_registration(
         self, manifest: PluginManifest, kind: str, key: str, release: Callable[[], None], *,
@@ -282,6 +284,8 @@ class PluginLedgerMixin:
                 r for key in target_keys for r in self._ownership_ledger.get(key, []) if r.persistent and r.active
             )
         found = bool(target_keys or registrations)
+        for key in target_keys:
+            self._predeclared_modules.pop(key, None)
         self._dispose_registrations(registrations)
         self._forget_registrations(registrations)
         if unload_all:

@@ -160,10 +160,10 @@ async function fetchBoundConfigRecord(
 
 export function getHermesConfigRecord(
   profile?: ProfileScope,
-  { includeDefaults = true }: { includeDefaults?: boolean } = {}
+  { includeDefaults = true, rawSource = false }: { includeDefaults?: boolean; rawSource?: boolean } = {}
 ): Promise<HermesConfigRecord> {
   return fetchBoundConfigRecord(profile, {
-    path: includeDefaults ? '/api/config' : '/api/config?include_defaults=false'
+    path: rawSource ? '/api/config?raw_source=true' : includeDefaults ? '/api/config' : '/api/config?include_defaults=false'
   })
 }
 
@@ -193,6 +193,15 @@ export function getConfigIssues(profile?: ProfileScope): Promise<{ issues: Confi
   return hermesApi<{ issues: ConfigIssue[] }>({
     ...capabilityScoped(profile),
     path: '/api/config/issues'
+  })
+}
+
+export function saveHermesConfigRaw(config: HermesConfigRecord, profile?: ProfileScope): Promise<{ ok: boolean }> {
+  return window.hermesDesktop.api<{ ok: boolean }>({
+    ...resolveConfigWriteScope(config, profile),
+    path: '/api/config/raw',
+    method: 'PUT',
+    body: { yaml_text: JSON.stringify(config) }
   })
 }
 

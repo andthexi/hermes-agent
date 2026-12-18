@@ -50,6 +50,7 @@ import { Input } from "@nous-research/ui/ui/components/input";
 import { Badge } from "@nous-research/ui/ui/components/badge";
 import { useI18n } from "@/i18n";
 import { usePageHeader } from "@/contexts/usePageHeader";
+import { useProfileScope } from "@/contexts/useProfileScope";
 import { PluginSlot } from "@/plugins";
 import { errorMessage } from "@/lib/api-error";
 
@@ -103,6 +104,11 @@ function CategoryIcon({
 /* ------------------------------------------------------------------ */
 
 export default function ConfigPage() {
+  const { profile } = useProfileScope();
+  return <ConfigPageInner key={profile} profile={profile} />;
+}
+
+function ConfigPageInner({ profile }: { profile: string }) {
   const [config, setConfig] = useState<Record<string, unknown> | null>(null);
   const [schema, setSchema] = useState<Record<
     string,
@@ -163,13 +169,15 @@ export default function ConfigPage() {
   }
 
   useEffect(() => {
+    let cancelled = false;
     api
-      .getConfig()
-      .then(setConfig)
+      .getConfig(profile || undefined)
+      .then(value => { if (!cancelled) setConfig(value); })
       .catch(() => {});
     api
-      .getSchema()
+      .getSchema(profile || undefined)
       .then((resp) => {
+        if (cancelled) return;
         // memory.provider has a dedicated management UI on the Plugins page
         // (provider cards + guided setup/switch flow). Hide it from the
         // generic config form so the two surfaces don't fight; the schema
@@ -185,23 +193,24 @@ export default function ConfigPage() {
       .catch(() => {});
     api
       .getDefaults()
-      .then(setDefaults)
+      .then(value => { if (!cancelled) setDefaults(value); })
       .catch(() => {});
     // getConfigRaw is profile-scoped (fetchJSON appends ?profile=), so its
     // `path` reflects the switched profile's config.yaml. /api/status's
     // config_path is machine-global (the dashboard's own profile) — wrong
     // header under the global profile switcher, so it's only a fallback.
     api
-      .getConfigRaw()
+      .getConfigRaw(profile || undefined)
       .then((resp) => {
-        if (resp.path) setConfigPath(resp.path);
+        if (!cancelled && resp.path) setConfigPath(resp.path);
       })
       .catch(() => {});
     api
       .getStatus()
-      .then((resp) => setConfigPath((prev) => prev ?? resp.config_path))
+      .then((resp) => { if (!cancelled) setConfigPath((prev) => prev ?? resp.config_path); })
       .catch(() => {});
-  }, []);
+    return () => { cancelled = true; };
+  }, [profile]);
 
   // Set active category when categories load
   useEffect(() => {
@@ -210,17 +219,17 @@ export default function ConfigPage() {
     }
   }, [categoryOrder, activeCategory]);
 
-  // Load YAML when switching to YAML mode
-  useEffect(() => {
-    if (yamlMode) {
+  const toggleYamlMode = () => {
+    setYamlMode(!yamlMode);
+    if (!yamlMode) {
       setYamlLoading(true);
       api
-        .getConfigRaw()
+        .getConfigRaw(profile || undefined)
         .then((resp) => setYamlText(resp.yaml))
         .catch(() => showToast(t.config.failedToLoadRaw, "error"))
         .finally(() => setYamlLoading(false));
     }
-  }, [yamlMode]);
+  };
 
   /* ---- Categories ---- */
   const categories = useMemo(() => {
@@ -281,7 +290,7 @@ export default function ConfigPage() {
     if (!config) return;
     setSaving(true);
     try {
-      await api.saveConfig(config);
+      await api.saveConfig(config, profile || undefined);
       showToast(t.config.configSaved, "success");
     } catch (e) {
       showToast(`${t.config.failedToSave}: ${errorMessage(e)}`, "error");
@@ -293,10 +302,10 @@ export default function ConfigPage() {
   const handleYamlSave = async () => {
     setYamlSaving(true);
     try {
-      await api.saveConfigRaw(yamlText);
+      await api.saveConfigRaw(yamlText, profile || undefined);
       showToast(t.config.yamlConfigSaved, "success");
       api
-        .getConfig()
+        .getConfig(profile || undefined)
         .then(setConfig)
         .catch(() => {});
     } catch (e) {
@@ -338,17 +347,21 @@ export default function ConfigPage() {
     );
   };
 
-  const handleExport = () => {
-    if (!config) return;
-    const blob = new Blob([JSON.stringify(config, null, 2)], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "hermes-config.json";
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExport = async () => {
+    try {
+      const raw = await api.getConfigSource(profile || undefined);
+      const blob = new Blob([JSON.stringify(raw, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "hermes-config.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      showToast(errorMessage(error), "error");
+    }
   };
 
   const handleImport = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -357,8 +370,11 @@ export default function ConfigPage() {
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const imported = JSON.parse(reader.result as string);
-        setConfig(imported);
+        const imported: unknown = JSON.parse(reader.result as string);
+        if (!imported || typeof imported !== "object" || Array.isArray(imported)) {
+          throw new Error(t.config.invalidJson);
+        }
+        setConfig(imported as Record<string, unknown>);
         showToast(t.config.configImported, "success");
       } catch {
         showToast(t.config.invalidJson, "error");
@@ -447,7 +463,7 @@ export default function ConfigPage() {
           <Button
             ghost
             size="icon"
-            onClick={handleExport}
+            onClick={() => void handleExport()}
             title={t.config.exportConfig}
             aria-label={t.config.exportConfig}
           >
@@ -496,7 +512,7 @@ export default function ConfigPage() {
           <Button
             size="sm"
             outlined={!yamlMode}
-            onClick={() => setYamlMode(!yamlMode)}
+            onClick={toggleYamlMode}
             prefix={yamlMode ? <FormInput /> : <Code />}
           >
             {yamlMode ? t.common.form : "YAML"}

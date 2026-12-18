@@ -56,7 +56,10 @@ it('reads and persists the owning profile through A → B → A and restart', as
     const key = request.profile || 'default'
 
     if (request.method === 'PUT') {
-      configs[key] = structuredClone((request.body as { config: HermesConfigRecord }).config)
+      const body = request.body as { config: HermesConfigRecord; write_mode?: string }
+      expect(body.write_mode).toBeUndefined()
+      expect(body.config).toEqual({ display: { language: 'ja', skin: 'mono' } })
+      configs[key] = structuredClone(body.config)
 
       return { ok: true }
     }

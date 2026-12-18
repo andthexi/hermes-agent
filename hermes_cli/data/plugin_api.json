@@ -29,6 +29,8 @@
         "agent.memory_provider",
         "agent.secret_scope",
         "agent.secret_sources.base",
+        "agent.secret_sources.registry:get_source",
+        "hermes_cli.config_transforms:CONFIG_TRANSFORMS_VERSION",
         "agent.subagent_lifecycle",
         "agent.terminal_env_provider",
         "agent.transports",
