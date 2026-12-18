@@ -517,7 +517,8 @@ export const esOverrides = {
       restartHermes: 'Reiniciar Hermes',
       openKeys: 'Abrir Claves',
       openGateways: 'Abrir Gateways',
-      openMaintenance: 'Abrir Mantenimiento'
+      openMaintenance: 'Abrir Mantenimiento',
+      undoArchive: 'Deshacer'
     },
     voice: {
       configureSpeechToText: 'Configura voz a texto para usar el modo de voz.',
@@ -689,6 +690,7 @@ export const esOverrides = {
       'session.focusSearch': 'Buscar sesiones',
       'session.togglePin': 'Fijar / desfijar sesión actual',
       'session.archive': 'Archivar la sesión actual',
+      'session.undoArchive': 'Deshacer archivado',
       'workspace.newWorktree': 'Nuevo worktree',
       'workspace.openFolder': 'Abrir carpeta como proyecto',
       'composer.focus': 'Enfocar compositor',
@@ -1175,6 +1177,9 @@ export const esOverrides = {
       backdropDesc: 'La tenue imagen de la estatua detrás de la conversación.',
       edgeHoverRevealTitle: 'Mostrar barras laterales ocultas al pasar el cursor por el borde',
       edgeHoverRevealDesc: 'Pasar el cursor por el borde de la ventana desliza la barra lateral o el panel de archivos oculto. Desactivado, permanecen cerrados hasta usar el botón o el atajo.',
+      composerAutopredictTitle: 'Sugerencias del compositor',
+      composerAutopredictDesc:
+        'Muestra mientras escribes completados en texto fantasma de prompts anteriores y sugerencias para el próximo mensaje.',
       userBubbleTitle: 'Burbuja de mensaje',
       userBubbleDesc: 'Cuánta transparencia tienen tus propios mensajes. Opaca en 0; en 100 solo queda el contorno.',
       textDirectionTitle: 'Dirección del texto',
@@ -4086,6 +4091,7 @@ export const esOverrides = {
     placeholderStarting: 'Iniciando Hermes...',
     placeholderReconnecting: 'Reconectando con Hermes…',
     placeholderFollowUp: 'Enviar seguimiento',
+    useSuggestion: 'Usar sugerencia',
     browseAllSessions: 'Ver todas las sesiones…',
     newSessionPlaceholders: [
       '¿Qué vamos a construir?',
@@ -5910,8 +5916,8 @@ export const esOverrides = {
     promptFailed: 'Falló el prompt',
     providerCredentialRequired: 'Añade una credencial de proveedor antes de enviar tu primer mensaje.',
     emptySlashCommand: 'comando slash vacío',
-    steerAttachmentsIgnoredBody:
-      'Steer no puede llevar archivos adjuntos; usa /queue o envíalo cuando termine el turno.',
+    slashCommandIgnoredTitle: 'Archivos adjuntos no enviados',
+    slashCommandIgnoredBody: 'Este comando no envió tus archivos adjuntos. Siguen en el borrador.',
     desktopCommands: 'Comandos de escritorio',
     skillCommandsAvailable: count => `${count} comandos de skill disponibles.`,
     warningLine: message => `advertencia: ${message}`,
