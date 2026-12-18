@@ -24,7 +24,7 @@ __all__ = ["BaseEnvironment"]
 def __getattr__(name: str) -> type[BaseEnvironment]:
     if name != "BaseEnvironment":
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from terminal_backends.environment import BaseEnvironment
+    from terminal_backends.environment import BaseEnvironment  # health: allow PLC0415 -- cold config-hook import cycle
 
     globals()[name] = BaseEnvironment
     return BaseEnvironment
