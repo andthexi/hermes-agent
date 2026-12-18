@@ -15,8 +15,8 @@ from .dependencies import _DependencyTransformPass
 
 
 def main() -> int:
-    reader = os.fdopen(os.dup(0), "rb")
-    writer = os.fdopen(os.dup(1), "wb")
+    reader = open(os.dup(0), "rb")
+    writer = open(os.dup(1), "wb")
     devnull = os.open(os.devnull, os.O_RDONLY)
     os.dup2(devnull, 0)
     os.close(devnull)

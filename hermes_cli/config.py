@@ -1881,17 +1881,10 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
     # process we still have the last successfully loaded config — keep serving it until the file is fixed.
     # See #31188.
     lkg = _LAST_EXPANDED_CONFIG_BY_PATH.get(path_key)
-    fallback = "last-known-good"
-    from hermes_cli.config_effective import _LAST_GOOD_USER_RAW
+    from hermes_cli.config_store import _root_recovery_input
     from hermes_cli.config_transforms import ConfigTransformPass
-    from hermes_cli.config_transforms.cache import _last_good_empty_mapping
-    empty_root_good = _last_good_empty_mapping(config_path) is not None
-    raw_good = _LAST_GOOD_USER_RAW.get(path_key) if lkg is not None else ({} if empty_root_good else None)
-    fresh_backup = path_key not in _LAST_EXPANDED_CONFIG_BY_PATH and raw_good is None
-    if fresh_backup:
-        from hermes_cli.config_backups import load_newest_good_backup
-        raw_good = load_newest_good_backup(config_path)
-        fallback = "last-known-good-backup"
+    raw_good, empty_root_good, fresh_backup, fallback = _root_recovery_input(
+        config_path, path_key, lkg, _LAST_EXPANDED_CONFIG_BY_PATH)
     if raw_good is not None and (raw_good or empty_root_good or fresh_backup):
         candidate_pass = ConfigTransformPass(config_path.parent, raw_good)
         has_callbacks = candidate_pass.has_callbacks("load")
@@ -1975,7 +1968,8 @@ def _load_config_impl(
     backup: bool = True, allow_backup: Optional[bool] = None, fail_closed: bool = False,
 ) -> dict[str, Any]:
     from hermes_cli.config_transforms import ConfigTransformError
-    from hermes_cli.config_transforms.cache import capture_transform, _record_last_good_empty_mapping
+    from hermes_cli.config_transforms.cache import capture_transform
+    from hermes_cli.config_store import _finalize_root_load
     from hermes_cli.config_transforms.runtime import bootstrap_config
 
     explicit = config_path is not None
@@ -2030,17 +2024,9 @@ def _load_config_impl(
         normalized = _canonicalize_config(config)
         env_snapshot = _env_ref_snapshot(normalized)
         expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized))
-        if managed_config:
-            _env_ref_snapshot(managed_config, env_snapshot)
-        if transform_snapshot is not None:
-            transform_snapshot.validate(target_path, operation="load")
-            if not env_snapshot_current(env_snapshot):
-                raise ConfigTransformError("root config_transforms", "load", "referenced environment changed during expansion")
-            if not transform_snapshot.cacheable:
-                cache_sig = None
+        cache_sig = _finalize_root_load(target_path, transform_snapshot, cache_sig, env_snapshot,
+                                        managed_config, backup, transformed_empty_mapping)
         has_user = bool(user_sig is not None and original_user_config)
-        _record_last_good_empty_mapping(target_path, transform_snapshot, backup=backup,
-                                        transformed_empty_mapping=transformed_empty_mapping)
         if backup:
             _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded) if has_user else None
         expanded = expanded if (has_user or ignored) else EmptyConfigRead(expanded)

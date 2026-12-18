@@ -68,6 +68,41 @@ class OnReadError(str, Enum):
     """Return ``{}`` / ``FailedConfigRead`` on missing or unparseable raw files (legacy ``read_raw_config``)."""
 
 
+def _root_recovery_input(config_path: Path, path_key: str, expanded: Any,
+                         expanded_by_path: Mapping[str, Any]) -> tuple[dict[str, Any] | None, bool, bool, str]:
+    from hermes_cli.config_effective import _LAST_GOOD_USER_RAW
+    from hermes_cli.config_transforms.cache import _last_good_empty_mapping
+
+    empty_root_good = _last_good_empty_mapping(config_path) is not None
+    raw_good = _LAST_GOOD_USER_RAW.get(path_key) if expanded is not None else ({} if empty_root_good else None)
+    fresh_backup = path_key not in expanded_by_path and raw_good is None
+    if fresh_backup:
+        from hermes_cli.config_backups import load_newest_good_backup
+        raw_good = load_newest_good_backup(config_path)
+    return raw_good, empty_root_good, fresh_backup, "last-known-good-backup" if fresh_backup else "last-known-good"
+
+
+def _finalize_root_load(target_path: Path, snapshot: TransformSnapshot | None, cache_sig: Any,
+                        env_snapshot: dict[str, Any], managed_config: Any, backup: bool,
+                        transformed_empty_mapping: bool) -> Any:
+    from hermes_cli import config as _config
+    from hermes_cli.config_env_refs import env_snapshot_current
+    from hermes_cli.config_transforms import ConfigTransformError
+    from hermes_cli.config_transforms.cache import _record_last_good_empty_mapping
+
+    if managed_config:
+        _config._env_ref_snapshot(managed_config, env_snapshot)
+    if snapshot is not None:
+        snapshot.validate(target_path, operation="load")
+        if not env_snapshot_current(env_snapshot):
+            raise ConfigTransformError("root config_transforms", "load", "referenced environment changed during expansion")
+        if not snapshot.cacheable:
+            cache_sig = None
+    _record_last_good_empty_mapping(target_path, snapshot, backup=backup,
+                                    transformed_empty_mapping=transformed_empty_mapping)
+    return cache_sig
+
+
 def _merge_user_config_into(
     target_path: Path, path_key: str, config: dict[str, Any], write_backup: bool, *,
     user_sig: tuple[Any, ...], cache_sig: tuple[Any, ...], policy: tuple[Any, ...], backup: bool = True,

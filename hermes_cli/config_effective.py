@@ -29,14 +29,13 @@ from agent.safe_worker_policy import worker_config_snapshot
 from hermes_cli import config as _config
 from hermes_cli import managed_scope
 from hermes_cli.config_backend import (
-    config_cache_version_or_none, keeping_read_base, read_config_doc, read_config_doc_readonly,
-    user_config_ignored, versioned_cache_entry)
+    config_cache_version_or_none, read_config_doc, user_config_ignored, versioned_cache_entry)
 from hermes_cli.config_env_refs import env_snapshot_current, one_override_scope_per_read
 from hermes_cli.config_read_errors import FailedConfigRead, _warn_config_parse_failure, section_mapping
 from hermes_cli.config_transforms import ConfigTransformError
 from hermes_cli.config_transforms.cache import (
     TransformSnapshot, capture_transform, cached_transform_current,
-    _last_good_empty_mapping, _record_last_good_empty_mapping,
+    _last_good_empty_mapping, _record_last_good_empty_mapping, _resolve_empty_mapping_kind,
 )
 
 logger = logging.getLogger(__name__)
@@ -235,12 +234,8 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
 
         root_is_mapping = _check_effective_root(config_path, fail_closed, root_is_mapping)
         transform_snapshot = capture_transform(config_path, raw, (user_sig, cache_sig), view="effective", policy=policy)
-        if unknown_empty_kind and transform_snapshot.candidate.has_callbacks("load"):
-            # Raw caching collapses blank YAML and {}. Only a cold unknown empty root-hook
-            # input needs this readonly check; warm and no-hook projections never reach here.
-            document = keeping_read_base(lambda: read_config_doc_readonly(config_path))
-            empty_mapping = isinstance(document, dict) and not document
-            root_is_mapping = document is None or isinstance(document, dict)
+        empty_mapping, root_is_mapping = _resolve_empty_mapping_kind(
+            config_path, transform_snapshot, unknown_empty_kind, empty_mapping, root_is_mapping)
         raw, transformed = transform_snapshot.candidate.apply(raw, "load")
         env_snapshot = _config._env_ref_snapshot(raw)
         managed = managed_scope.load_managed_config()

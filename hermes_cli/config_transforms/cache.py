@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from hermes_cli.config_backend import ConfigBackend, get_config_backend
+from hermes_cli.config_backend import ConfigBackend, get_config_backend, keeping_read_base, read_config_doc_readonly
 from hermes_cli.config_env_refs import env_snapshot_current
 from hermes_cli.home_layout import HomeLayout
 from hermes_constants import assert_named_profile_home_live
@@ -53,6 +53,15 @@ class TransformSnapshot:
     def validate(self, config_path: Path, *, operation: str) -> None:
         if not self.current(config_path, self.view, self.policy):
             raise ConfigTransformError("root config_transforms", operation, "configuration inputs changed during transformation")
+
+
+def _resolve_empty_mapping_kind(config_path: Path, snapshot: TransformSnapshot, unknown: bool,
+                                empty_mapping: bool, root_is_mapping: bool | None) -> tuple[bool, bool | None]:
+    if unknown and snapshot.candidate.has_callbacks("load"):
+        # Raw caching collapses blank YAML and {}; only cold unknown hook inputs need this check.
+        document = keeping_read_base(lambda: read_config_doc_readonly(config_path))
+        return isinstance(document, dict) and not document, document is None or isinstance(document, dict)
+    return empty_mapping, root_is_mapping
 
 
 # Provenance only: no expanded config or credential values are retained here.

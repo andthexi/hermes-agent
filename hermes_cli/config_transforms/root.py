@@ -45,6 +45,7 @@ class _RootHooks:
                 self.module = self._import(raw, scope)
             except (Exception, SystemExit) as exc:
                 self.error = exc
+                raise
 
     def _import(self, raw: Mapping[str, Any], scope: Callable[[], ContextManager[Any]]) -> ModuleType | None:
         package = HomeLayout.for_home(self.home).root_home / "config_transforms"
@@ -146,7 +147,10 @@ class ConfigTransformPass:
     def prepare(self, operation: Literal["load", "save"]) -> None:
         if self.hooks is None:
             return
-        self.hooks.prepare(self.raw_config, self._scope)
+        try:
+            self.hooks.prepare(self.raw_config, self._scope)
+        except (Exception, SystemExit) as exc:
+            raise ConfigTransformError("root config_transforms", operation, str(exc)) from exc
         if self.hooks.error is not None:
             raise ConfigTransformError("root config_transforms", operation, str(self.hooks.error)) from self.hooks.error
 
