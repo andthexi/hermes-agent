@@ -29,6 +29,21 @@ def plugin(home, name, body="", *, kind="standalone"):
     )
     if body:
         (tree / "__init__.py").write_text(body, encoding="utf-8")
+    if name == "policy" and "def transform_config_load" in body:
+        from hermes_cli.home_layout import HomeLayout
+        layout = HomeLayout.for_home(home)
+        hooks = layout.root_home / "config_transforms"
+        hooks.mkdir(parents=True, exist_ok=True)
+        profile = layout.profile_name or "default"
+        wrapper = f'''
+_callback = transform_config_load
+
+def transform_config_load(config, *, context):
+    if context["profile"] == {profile!r} and "policy" in config.get("plugins", {{}}).get("enabled", []):
+        return _callback(config, context=context)
+    return config
+'''
+        (hooks / "__init__.py").write_text(body + wrapper, encoding="utf-8")
     return tree
 
 
@@ -131,7 +146,7 @@ def transform_config_load(config, *, context):
     before = path.read_bytes(), active.read_bytes()
     from pm.publication import PluginSelection
 
-    with pytest.raises(ConfigTransformError, match="policy.*external policy is unavailable"):
+    with pytest.raises(ConfigTransformError, match="root config_transforms.*external policy is unavailable"):
         PluginSelection({"home": str(home), "enabled": ["policy"], "disabled": []})
     assert (path.read_bytes(), active.read_bytes()) == before
 
@@ -157,14 +172,16 @@ def transform_config_load(config, *, context):
     assert path.read_bytes() == before
 
 
-def test_staged_transform_callback_uses_candidate_source_before_first_publication(profile_homes, tmp_path):
+def test_staged_member_selection_uses_operator_root_before_first_publication(profile_homes, tmp_path):
     home, _work = profile_homes
     target = home / "plugins" / "policy"
-    staged = plugin(tmp_path / "candidate", "policy", '''
+    from tests.hermes_cli.test_config_transforms import make_root_hook
+    make_root_hook(home, '''
 def transform_config_load(config, *, context):
     config["plugins"]["enabled"].append("inherited")
     return config
 ''')
+    staged = plugin(tmp_path / "candidate", "policy")
     inherited = plugin(home, "inherited")
     (home / "config.yaml").write_text("plugins: {enabled: [policy]}\n", encoding="utf-8")
     assert enabled_selection(installing=target, staged=staged) == {

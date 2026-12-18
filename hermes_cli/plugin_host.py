@@ -307,24 +307,6 @@ class PluginHost:
                     logger.warning("Plugin host for %s (pid %s) outlived its kill", self._home, proc.pid)
 
     # -- loading ------------------------------------------------------------------------------------
-    def transform_config(self, manifest: Any, config: dict, operation: str, *, bootstrap_config: dict,
-                         probe: bool = False) -> tuple[dict, bool]:
-        from hermes_cli.profiles import get_active_profile_name
-        from hermes_cli.plugins_manifest import manifest_key
-
-        key = manifest_key(manifest)
-        params = {
-            "plugin_key": key, "name": manifest.name, "path": manifest.path,
-            "module_name": self._manager._policy_module_name(manifest),
-            "entrypoint": manifest.source == "entrypoint", "operation": operation, "probe": probe,
-            "config": encode(config), "context": {"profile": get_active_profile_name()},
-        }
-        from hermes_cli.config_transforms.runtime import bootstrap_reads
-        with bootstrap_reads(self._home, bootstrap_config):
-            channel = self.ensure_started()
-        response = channel.call("transform_config", params)
-        return decode(response["config"], None), response["invoked"]
-
     def load(self, manifest: Any, ctx: Any, *, module_name: Optional[str], entrypoint: bool) -> str:
         """Import ``manifest``'s plugin in the host and replay its registrations onto ``ctx``."""
         from hermes_cli.plugins import PluginContext, manifest_key

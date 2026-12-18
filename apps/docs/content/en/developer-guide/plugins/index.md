@@ -56,41 +56,9 @@ Hermes already ships these for plugin authors:
 - **Make LLM calls:** use `ctx.llm`, which comes with host-owned credentials and a fail-closed trust gate. See [Plugin LLM Access](../plugin-llm-access.md).
 :::
 
-## Config transformers
+## Root-home configuration hooks
 
-Ordinary Python plugins explicitly listed in the profile's `config.yaml` under `plugins.enabled` may expose optional synchronous module functions alongside `register(ctx)`:
-
-```python
-def transform_config_load(config, *, context):
-    config["label"] = context["profile"]
-    return config
-
-
-def transform_config_save(config, *, context):
-    return config
-```
-
-`context` contains only the owning native profile name: `{"profile": "default"}` or the named/custom profile identity. Directory plugins expose these functions in their existing `__init__.py`; the wrappers may lazy-import implementations. No manifest registration field is needed.
-
-Hermes selects candidates from the original raw profile's `plugins.enabled`, in listed order, with each winning plugin identity considered once. Native source/version/catalog/kind gates still apply. Each replacement dict feeds the next callback; changes to enable/disable lists affect only pending dispatch. Completed callbacks are never rolled back or rerun. Plugins added by a callback may register normally later, but their transformers do not join this pass. Save selects from the existing raw profile list before the edit, not the submitted activation list.
-
-Load callbacks preprocess the detached user layer before the ordinary full-loader built-in merge, normalization, env expansion and managed overlay. Effective-user reads keep their no-built-in behavior, root reads use the root profile, and early secret configuration uses the same dispatcher before external-source selection. Config reads do not themselves execute a configured secret command. Raw reads/export/write bases remain untransformed.
-
-Save callbacks preprocess the supplied config before the complete ordinary `save_config()` pipeline, including partial merge/rebase, normalization, env-template preservation, native default stripping governed by `strip_defaults`/`preserve_keys`, and persistence protections. The host does not interpret plugin default declarations, guarantee callback inversion, preserve activation roots after plugin stripping, or reconcile conflicting transformations. Raw/keyed/grouped writes and manual YAML edits do not run save transformers.
-
-Imports and transforms occur without calling `register(ctx)`. Import-free source screening avoids early imports/host starts for packages with no possible export for the requested operation; definitions, named reexports/assignments and conservative dynamic export signals retain the normal import-and-attribute lookup. Unreadable or unresolvable source is not treated as proof of absence. Later normal registration reuses the same profile-bound module, in-process or in the profile's plugin host under `plugins.isolation: host`; there is no in-process fallback. The original profile's managed-effective isolation policy is fixed for the whole pass; callback output can change future configuration but cannot move pending callbacks into the parent process. Native reload/unload resets the module lifecycle. Category providers, portable/manifest-only plugins and deferred platforms are outside the initial transformer surface. Safe/ignored config, frozen workers, discovery-suppressed and native updater/recovery bypass contexts skip early callbacks.
-
-A missing callback is skipped. A present callback must be callable and synchronously return a dict; `None`, another type or a coroutine is an error. Import/callback exceptions, including `SystemExit`, abort the operation with the plugin and operation identified; no partial output is cached or written and no silent untransformed fallback is substituted. Authors must avoid reentrant effective config reads/saves and keep early imports/callbacks bootstrap-safe and prompt. There is no dedicated transformer timeout or recursion guard; existing host/RPC limits remain.
-
-Hermes does not cache transformed outputs for profiles with applicable load callbacks. It retains raw parse caching/module reuse, and no-callback profiles retain native effective caching. Plugins own caching of external data and its invalidation; Python code changes require normal reload/restart.
-
-### Shared composition core
-
-`hermes_cli.config_transforms.compose_config(config, transforms, *, context, operation="load", selection=None)` is the dependency-light composition boundary used by native `ConfigTransformPass.apply()`. It returns `(effective_config, applied)`, where `applied` is true only when an adapter invoked a callback. Inputs and returned replacement mappings are detached; transformed values are not persisted by this function.
-
-Callers supply an already-resolved, ordered roster of `ConfigTransformAdapter` objects. Each exposes `plugin` (the winning identity), `eligible(selection)` (the caller's native identity/disabled/compatibility gates), and `invoke(config, selection, *, context, operation)` returning `(replacement_dict, invoked)`. The core freezes the roster before callbacks run, passes each replacement to pending candidates, validates synchronous dict results and attributes execution failures to the plugin and operation. It does not discover plugins, load callbacks, register ordinary plugins, read `.env`, build profile runtime state or infer profile identity; `context` is explicit and copied for each dispatch. Save callers provide the existing raw activation through `selection`; load callers omit it.
-
-The native adapter retains source screening, profile-bound module reuse, bootstrap-read handling and the original managed-effective isolation policy, including the existing plugin host. Other consumers must supply their own discovery/execution adapters rather than duplicating the composition loop or using native profile bootstrap implicitly. A caller resolves duplicate/alias entries to one winning candidate before supplying the roster; newly inherited entries cannot add candidates to an in-progress composition.
+Configuration customization is operator-owned code at `<root Hermes home>/config_transforms/__init__.py`, not a plugin registration surface. `CONFIG_TRANSFORMS_VERSION = 2` identifies the root-home, selected-profile and raw-preserve save-context contract. Version 1's plugin roster/composition/host callbacks are retired; ordinary plugin discovery, registration and isolation are unchanged. See [Root-home configuration hooks](../config-transforms.md) for lifecycle, dependency caching, PM execution and migration details.
 
 ## Portable Agent Plugins v1 packages
 

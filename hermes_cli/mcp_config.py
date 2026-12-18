@@ -754,14 +754,19 @@ def save_mcp_server_enabled(name: str, enabled: bool) -> bool:
         return desired
 
     with _locked_plugin_state(config_path), config_mod._CONFIG_LOCK:
+        # Validate the latest effective config, but never use its expanded/shared values as a write base.
+        if name not in _get_mcp_servers():
+            raise KeyError(f"Server '{name}' not found")
         raw_cfg = config_mod.read_user_config_raw()
         mcp_servers = raw_cfg.get("mcp_servers")
-        if not isinstance(mcp_servers, dict) or name not in mcp_servers or not isinstance(mcp_servers[name], dict):
-            raise KeyError(f"Server '{name}' not found")
-        entry = dict(mcp_servers[name])
+        if not isinstance(mcp_servers, dict):
+            mcp_servers = raw_cfg["mcp_servers"] = {}
+        entry = dict(mcp_servers[name]) if isinstance(mcp_servers.get(name), dict) else {}
         write_mcp_server_enabled(entry, desired)
         mcp_servers[name] = entry
-        config_mod.atomic_config_replace(config_path, raw_cfg)
+        # The protected raw document preserves siblings while permitting deletion of legacy disabled.
+        # A partial merge would reintroduce that omitted key from disk.
+        config_mod.save_config(raw_cfg, preserve_keys={("mcp_servers", name, "enabled")})
     return desired
 
 

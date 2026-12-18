@@ -26,6 +26,7 @@ from hermes_cli.config_backend import PathLike
 
 if TYPE_CHECKING:
     from hermes_cli.home_layout import HomeLayout
+    from hermes_cli.config_transforms.cache import TransformSnapshot
 
 _UNSET: Any = object()
 _NO_BACKUPS = ContextVar("config_no_backups", default=False)
@@ -69,8 +70,8 @@ class OnReadError(str, Enum):
 
 def _merge_user_config_into(
     target_path: Path, path_key: str, config: dict[str, Any], write_backup: bool, *,
-    user_sig: tuple[Any, ...], backup: bool = True,
-) -> tuple[dict[str, Any], dict[str, Any], bool]:
+    user_sig: tuple[Any, ...], cache_sig: tuple[Any, ...], policy: tuple[Any, ...], backup: bool = True,
+) -> tuple[dict[str, Any], dict[str, Any], TransformSnapshot, bool]:
     from hermes_cli import config as _config
     from hermes_cli.config_backend import read_config_doc
     from hermes_cli.config_read_errors import _CONFIG_PARSE_FAILURES, section_mapping
@@ -80,9 +81,10 @@ def _merge_user_config_into(
     if loaded_doc is not None and not isinstance(loaded_doc, dict):
         raise TypeError(f"top-level YAML must be a mapping, got {type(loaded_doc).__name__}")
     original_user_config = loaded_doc or {}
-    from hermes_cli.config_transforms import ConfigTransformPass
-    candidate = ConfigTransformPass(target_path.parent, original_user_config)
-    user_config, transformed = candidate.apply(copy.deepcopy(original_user_config), "load")
+    from hermes_cli.config_transforms.cache import capture_transform
+    snapshot = capture_transform(target_path, original_user_config, (user_sig, cache_sig), view="merged", policy=policy)
+    user_config, transformed = snapshot.candidate.apply(original_user_config, "load")
+    snapshot.validate(target_path, operation="load")
     if backup:
         from hermes_cli.config_effective import _LAST_GOOD_USER_RAW
         _config._raw_config_cache_store(str(target_path), user_sig, copy.deepcopy(original_user_config))
@@ -98,7 +100,7 @@ def _merge_user_config_into(
     if write_backup:
         from hermes_cli.config_backups import backup_config
         backup_config(target_path, "good")
-    return config, original_user_config, transformed
+    return config, original_user_config, snapshot, isinstance(loaded_doc, dict) and not original_user_config and transformed
 
 
 def _evict_caches(path_key: Optional[str], *, keep_lkg: bool = False) -> None:
@@ -110,6 +112,7 @@ def _evict_caches(path_key: Optional[str], *, keep_lkg: bool = False) -> None:
     """
     from hermes_cli import config as _config
     from hermes_cli import config_effective, config_read_errors, config_strict_read, managed_scope
+    from hermes_cli.config_transforms import cache as transform_cache
 
     caches: tuple[dict[str, Any], ...] = (
         _config._RAW_CONFIG_CACHE,
@@ -120,7 +123,8 @@ def _evict_caches(path_key: Optional[str], *, keep_lkg: bool = False) -> None:
         config_read_errors._CONFIG_PARSE_FAILURES,
     )
     if not keep_lkg:
-        caches = (*caches, _config._LAST_EXPANDED_CONFIG_BY_PATH, config_effective._LAST_GOOD_USER_RAW)
+        caches = (*caches, _config._LAST_EXPANDED_CONFIG_BY_PATH, config_effective._LAST_GOOD_USER_RAW,
+                  transform_cache._LAST_GOOD_EMPTY_MAPPINGS)
     with _config._CONFIG_LOCK:
         if path_key is None:
             for cache in caches:

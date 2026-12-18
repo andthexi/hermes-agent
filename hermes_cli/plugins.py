@@ -382,9 +382,6 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # and contributed tool names (so `hermes plugins list` still attributes them).
         self._predeclared_modules: dict[str, types.ModuleType] = {}
         self._predeclared_tools: dict[str, list[str]] = {}
-        self._config_transform_modules: dict[str, types.ModuleType] = {}
-        self._config_transform_manifests: dict[str, PluginManifest] = {}
-        self._config_transform_lock = threading.RLock()
 
     @property
     def owner_home(self) -> Path:

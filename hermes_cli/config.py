@@ -1884,30 +1884,33 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
     fallback = "last-known-good"
     from hermes_cli.config_effective import _LAST_GOOD_USER_RAW
     from hermes_cli.config_transforms import ConfigTransformPass
-    raw_good = _LAST_GOOD_USER_RAW.get(path_key) if lkg is not None else None
-    fresh_backup = path_key not in _LAST_EXPANDED_CONFIG_BY_PATH
+    from hermes_cli.config_transforms.cache import _last_good_empty_mapping
+    empty_root_good = _last_good_empty_mapping(config_path) is not None
+    raw_good = _LAST_GOOD_USER_RAW.get(path_key) if lkg is not None else ({} if empty_root_good else None)
+    fresh_backup = path_key not in _LAST_EXPANDED_CONFIG_BY_PATH and raw_good is None
     if fresh_backup:
         from hermes_cli.config_backups import load_newest_good_backup
         raw_good = load_newest_good_backup(config_path)
         fallback = "last-known-good-backup"
-    if raw_good:
+    if raw_good is not None and (raw_good or empty_root_good or fresh_backup):
         candidate_pass = ConfigTransformPass(config_path.parent, raw_good)
         has_callbacks = candidate_pass.has_callbacks("load")
-        if has_callbacks:
-            _LOAD_CONFIG_CACHE.pop(path_key, None)
-            raw_good, _ = candidate_pass.apply(raw_good, "load")
-            cache_sig = None
-        if fresh_backup or has_callbacks or lkg is None:
-            from hermes_cli.moa_config import apply_user_moa_presets
-            raw_good = copy.deepcopy(raw_good)
-            raw_good["agent"] = section_mapping(raw_good, "agent")
-            if "max_turns" in raw_good and raw_good["agent"].get("max_turns") is None:
-                raw_good["agent"]["max_turns"] = raw_good.pop("max_turns")
-            merged_good = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), raw_good)
-            apply_user_moa_presets(merged_good, raw_good)
-            normalized = _canonicalize_config(merged_good)
-            expanded_good = _expand_env_vars(normalized)
-            lkg, _ = _merge_managed_overlay(expanded_good)
+        if raw_good or has_callbacks:
+            if has_callbacks:
+                _LOAD_CONFIG_CACHE.pop(path_key, None)
+                raw_good, _ = candidate_pass.apply(raw_good, "load")
+                cache_sig = None
+            if fresh_backup or has_callbacks or lkg is None:
+                from hermes_cli.moa_config import apply_user_moa_presets
+                raw_good = copy.deepcopy(raw_good)
+                raw_good["agent"] = section_mapping(raw_good, "agent")
+                if "max_turns" in raw_good and raw_good["agent"].get("max_turns") is None:
+                    raw_good["agent"]["max_turns"] = raw_good.pop("max_turns")
+                merged_good = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), raw_good)
+                apply_user_moa_presets(merged_good, raw_good)
+                normalized = _canonicalize_config(merged_good)
+                expanded_good = _expand_env_vars(normalized)
+                lkg, _ = _merge_managed_overlay(expanded_good)
     _warn_config_parse_failure(
         config_path, exc, fallback=fallback if lkg is not None else "defaults")
     if lkg is None:
@@ -1938,7 +1941,7 @@ def _merge_managed_overlay(expanded: dict[str, Any]) -> tuple[dict[str, Any], An
     return _deep_merge(expanded, _expand_env_vars(managed_normalized)), managed_config
 
 
-def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, Any]]:
+def _load_config_cache_hit(path_key: str, cache_sig: Any, *, policy: tuple[Any, ...]) -> Optional[dict[str, Any]]:
     """Cached expanded config for ``path_key`` when ``cache_sig`` and every referenced ``${VAR}``
     still match, else ``None`` (shared by the lock-free fast path and locked re-check)."""
     payload = versioned_cache_entry(_LOAD_CONFIG_CACHE, path_key, cache_sig)
@@ -1954,25 +1957,16 @@ def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, 
             return hit
         return None
     env_snapshot = payload[1] if len(payload) > 1 else {}
+    if not isinstance(hit, FailedConfigRead) and not path_key.endswith("\0ignored"):
+        from hermes_cli.config_transforms.cache import cached_transform_current
+        if not cached_transform_current(payload, Path(path_key), "merged", policy):
+            return None
     return hit if env_snapshot_current(env_snapshot) else None
 
 
-def _usable_load_hit(path_key: str, cache_sig: Any, fail_closed: bool) -> Optional[dict[str, Any]]:
-    hit = _load_config_cache_hit(path_key, cache_sig)
+def _usable_load_hit(path_key: str, cache_sig: Any, fail_closed: bool, *, policy: tuple[Any, ...]) -> Optional[dict[str, Any]]:
+    hit = _load_config_cache_hit(path_key, cache_sig, policy=policy)
     return None if (hit is None or (fail_closed and isinstance(hit, FailedConfigRead))) else hit
-
-
-def _cached_load_transform_pass(config_path: Path):
-    from hermes_cli.config_transforms import ConfigTransformPass
-
-    if str(config_path) not in _LOAD_CONFIG_CACHE:
-        return None
-    user_sig, _cache_sig = _load_config_cache_sig(config_path)
-    raw = _raw_config_cache_hit(str(config_path), user_sig) if user_sig is not None else None
-    if raw is None:
-        return None
-    candidate = ConfigTransformPass(config_path.parent, raw)
-    return candidate if candidate.has_callbacks("load") else None
 
 
 @one_override_scope_per_read
@@ -1981,6 +1975,7 @@ def _load_config_impl(
     backup: bool = True, allow_backup: Optional[bool] = None, fail_closed: bool = False,
 ) -> dict[str, Any]:
     from hermes_cli.config_transforms import ConfigTransformError
+    from hermes_cli.config_transforms.cache import capture_transform, _record_last_good_empty_mapping
     from hermes_cli.config_transforms.runtime import bootstrap_config
 
     explicit = config_path is not None
@@ -1993,28 +1988,27 @@ def _load_config_impl(
         return _deep_merge(copy.deepcopy(DEFAULT_CONFIG), snapshot)
     ignored = user_config_ignored()
     path_key = f"{target_path}\0ignored" if ignored else str(target_path)
-    transform_pass = None if ignored else _cached_load_transform_pass(target_path)
+    policy = (fail_closed, backup, allow_backup)
     write_backup = backup and (allow_backup is not False)
-    if transform_pass is None and path_key in _LOAD_CONFIG_CACHE:
+    if path_key in _LOAD_CONFIG_CACHE:
         _, fast_sig = _load_config_cache_sig(target_path, ignore_user=ignored)
-        if (hit := _usable_load_hit(path_key, fast_sig, fail_closed)) is not None:
+        if (hit := _usable_load_hit(path_key, fast_sig, fail_closed, policy=policy)) is not None:
             return copy.deepcopy(hit) if want_deepcopy else hit
 
     with _CONFIG_LOCK:
         if not explicit:
             ensure_hermes_home()
         user_sig, cache_sig = _load_config_cache_sig(target_path, ignore_user=ignored)
-        if transform_pass is not None:
-            cache_sig = None
-        if (hit := _usable_load_hit(path_key, cache_sig, fail_closed)) is not None:
+        if (hit := _usable_load_hit(path_key, cache_sig, fail_closed, policy=policy)) is not None:
             return copy.deepcopy(hit) if want_deepcopy else hit
         config, original_user_config = copy.deepcopy(DEFAULT_CONFIG), {}
+        transform_snapshot = None
+        transformed_empty_mapping = False
         if user_sig is not None:
             try:
-                config, original_user_config, transformed = _merge_user_config_into(
-                    target_path, path_key, config, write_backup, user_sig=user_sig, backup=backup)
-                if transformed:
-                    cache_sig = None
+                config, original_user_config, transform_snapshot, transformed_empty_mapping = _merge_user_config_into(
+                    target_path, path_key, config, write_backup, user_sig=user_sig, cache_sig=cache_sig,
+                    policy=policy, backup=backup)
             except ConfigTransformError:
                 raise
             except Exception as exc:
@@ -2029,9 +2023,24 @@ def _load_config_impl(
                 if cache_sig is not None and backup:
                     _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, fallback, {})
                 return copy.deepcopy(fallback) if want_deepcopy else fallback
+        if transform_snapshot is None and not ignored:
+            transform_snapshot = capture_transform(target_path, {}, (user_sig, cache_sig), view="merged", policy=policy)
+            user_config, _ = transform_snapshot.candidate.apply({}, "load")
+            config = _deep_merge(config, user_config)
         normalized = _canonicalize_config(config)
+        env_snapshot = _env_ref_snapshot(normalized)
         expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized))
+        if managed_config:
+            _env_ref_snapshot(managed_config, env_snapshot)
+        if transform_snapshot is not None:
+            transform_snapshot.validate(target_path, operation="load")
+            if not env_snapshot_current(env_snapshot):
+                raise ConfigTransformError("root config_transforms", "load", "referenced environment changed during expansion")
+            if not transform_snapshot.cacheable:
+                cache_sig = None
         has_user = bool(user_sig is not None and original_user_config)
+        _record_last_good_empty_mapping(target_path, transform_snapshot, backup=backup,
+                                        transformed_empty_mapping=transformed_empty_mapping)
         if backup:
             _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded) if has_user else None
         expanded = expanded if (has_user or ignored) else EmptyConfigRead(expanded)
@@ -2039,10 +2048,7 @@ def _load_config_impl(
             _note_policy("note_config_policy", (expanded.get("security") or {}).get("redact_secrets"))
         if cache_sig is not None and backup:
             cached_copy = copy.deepcopy(expanded)
-            env_snapshot = _env_ref_snapshot(normalized)
-            if managed_config:
-                _env_ref_snapshot(managed_config, env_snapshot)
-            _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, cached_copy, env_snapshot)
+            _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, cached_copy, env_snapshot, transform_snapshot)
             return expanded if want_deepcopy else cached_copy
         if cache_sig is None and backup:
             _LOAD_CONFIG_CACHE.pop(path_key, None)
@@ -2120,7 +2126,7 @@ def save_config(
     raw config before normalisation), so config.yaml is never contaminated with defaults that
     would hide future default changes. ``merge_existing`` deep-merges the on-disk raw config
     under *config* so partial callers cannot drop sections they omitted.
-    ``apply_transforms=False`` retains this native pipeline without plugin preprocessing for raw writers."""
+    ``apply_transforms=False`` retains this native pipeline without root-hook preprocessing for raw writers."""
     with _CONFIG_LOCK:
         if is_managed():
             managed_error("save configuration")
@@ -2130,12 +2136,20 @@ def save_config(
         file_lock = _path_write_lock(config_path, "config") if supports_file_tooling() else nullcontext()
         with file_lock:
             _refuse_failed_read(config_path, config)
-            from hermes_cli.config_transforms import ConfigTransformPass
+            from hermes_cli.config_transforms.cache import capture_transform
             from hermes_cli.config_transforms.runtime import _bypassed
             if apply_transforms and not _bypassed():
                 from hermes_cli.config_backend import keeping_read_base
+                native_version = _load_config_cache_sig(config_path)
                 raw_selection = keeping_read_base(lambda: require_readable_config_before_write(config_path))
-                config, _ = ConfigTransformPass(config_path.parent, raw_selection).apply(config, "save")
+                caller_preserve_keys = set(preserve_keys or ())
+                snapshot = capture_transform(config_path, raw_selection, native_version,
+                                             view="save", policy=(), operation="save")
+                effective_preserve_keys = _explicit_config_paths(raw_selection) | caller_preserve_keys
+                config, transformed = snapshot.candidate.apply(
+                    config, "save", preserve_keys=effective_preserve_keys, caller_preserve_keys=caller_preserve_keys)
+                if transformed:
+                    snapshot.validate(config_path, operation="save")
                 config = EmptyConfigRead.carry(source_config, config)
             config = _strip_managed_keys_for_save(config)
 

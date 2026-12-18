@@ -245,7 +245,7 @@ def enabled_selection(*, proposed_home=None, enabled=None, disabled=None, instal
                     config = _validate_home_selection(copy.deepcopy(proposed_config), home / "config.yaml")
                 config = {**config, "plugins": {**(config.get("plugins") or {}),
                                                "enabled": list(enabled or ()), "disabled": list(disabled or ())}}
-            config = effective_home_selection(home, config, installing=installing, staged=staged)
+            config = effective_home_selection(home, config)
             selected = _enabled_from_config(config, home / "plugins", installing)
             provider = _provider_from_config(home, config, installing=installing)
             if provider and provider not in {name for name, _tree in selected}:
@@ -260,18 +260,18 @@ def enabled_selection(*, proposed_home=None, enabled=None, disabled=None, instal
     return out
 
 
-def effective_home_selection(home: Path, config: dict[str, Any], *, installing: Path | None = None,
-                             staged: Path | None = None) -> dict[str, Any]:
+def effective_home_selection(home: Path, config: dict[str, Any]) -> dict[str, Any]:
     """Detached effective dependency config for an explicit home and proposed raw document.
 
-    No transformed cache: callbacks may read external policy even when config.yaml is unchanged.
+    The fixed root hook is recomputed in a composition-local runtime. Staged plugin
+    source never becomes configuration code; staging still governs native member selection.
     Raw readers and writers continue to use :func:`read_home_selection`.
     """
     from hermes_cli.config_transforms.dependencies import compose_dependency_config
     from pm.environments import dependency_home_root
 
     profile = "default" if home.resolve() == dependency_home_root().resolve() else home.name
-    effective = compose_dependency_config(home, config, profile=profile, installing=installing, staged=staged)
+    effective = compose_dependency_config(home, config, profile=profile)
     return _validate_home_selection(effective, home / "config.yaml")
 
 
@@ -366,8 +366,7 @@ def is_active_model_provider_dir(source_dir: Path, target_dir: Path) -> bool:
     manifest_name = _model_provider_manifest_name(source_dir, nested=nested)
     if manifest_name is None:
         return False
-    config = effective_home_selection(home, read_home_selection(home) or {},
-                                      installing=target_dir, staged=source_dir)
+    config = effective_home_selection(home, read_home_selection(home) or {})
     key = f"model-providers/{target_dir.name}" if nested else manifest_name
     return not _model_provider_disabled(target_dir, key, manifest_name, config)
 

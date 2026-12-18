@@ -1605,14 +1605,18 @@ def _load_secrets_config(home_path: Path) -> dict:
     """Read just the ``secrets:`` section of config.yaml, isolated so a malformed config can't break dotenv."""
     from hermes_cli.config_backend import config_exists
     from hermes_cli.config_read_errors import FailedConfigRead
-    from hermes_cli.config_transforms import ConfigTransformPass
+    from hermes_cli.config_transforms.cache import capture_transform
     from hermes_cli.config_transforms.runtime import bootstrap_config, bootstrap_reads
+    from hermes_cli import config
 
     bootstrap = bootstrap_config(home_path)
     if bootstrap is not None:
         return bootstrap.get("secrets") or {}
-    raw = _read_secret_user_config(home_path) if config_exists(home_path / "config.yaml") else {}
-    data, _ = ConfigTransformPass(home_path, raw).apply(raw, "load")
+    config_path = home_path / "config.yaml"
+    native_version = config._load_config_cache_sig(config_path)
+    raw = _read_secret_user_config(home_path) if config_exists(config_path) else {}
+    snapshot = capture_transform(config_path, raw, native_version, view="secrets", policy=())
+    data, transformed = snapshot.candidate.apply(raw, "load")
     from hermes_cli.config import _expand_env_vars
     from hermes_cli.managed_scope import apply_managed_overlay
     from contextlib import nullcontext
@@ -1624,6 +1628,8 @@ def _load_secrets_config(home_path: Path) -> dict:
             scope_for_profile(home_path), secrets=owner_secret_scope(home_path), terminal=False)
         with scope:
             data = apply_managed_overlay(_expand_env_vars(data))
+    if transformed:
+        snapshot.validate(config_path, operation="load")
     secrets = data.get("secrets")
     secrets = secrets if isinstance(secrets, dict) else {}
     return FailedConfigRead(secrets, error=raw.read_error) if isinstance(raw, FailedConfigRead) else secrets

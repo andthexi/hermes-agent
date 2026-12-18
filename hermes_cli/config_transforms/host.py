@@ -1,4 +1,4 @@
-"""Use the existing plugin-host wire for credential-free configuration callbacks only."""
+"""Disposable PM root-hook execution under the existing credential-free launcher policy."""
 
 from __future__ import annotations
 
@@ -15,11 +15,10 @@ from hermes_cli.plugin_isolation import HOST_PROCESS_ENV, home_moved_refusal, ho
 from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
 from hermes_cli.managed_scope import apply_managed_overlay
 from hermes_cli.plugins_loader import PluginHomeMoved
-from hermes_cli.plugins_manifest import PluginManifest, manifest_key
 
 
 def _reject_request(method: str, _params: dict[str, Any], _origin: int | None) -> Any:
-    raise ValueError(f"configuration-only plugin host cannot request {method!r}")
+    raise ValueError(f"configuration-only root hook host cannot request {method!r}")
 
 
 class ConfigurationTransformHost:
@@ -45,10 +44,10 @@ class ConfigurationTransformHost:
                              "(profile .env and ambient credentials are not loaded)")
         env = {key: value for key, value in os.environ.items()
                if key in {"PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "TMPDIR", "TEMP", "TMP",
-                          "SystemRoot", "WINDIR"}}
+                          "SystemRoot", "WINDIR", "PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"}}
         env.update({"HERMES_HOME": str(self.home), "PYTHONPATH": project_root_str(),
                     HOST_PROCESS_ENV: "1", "HERMES_DISABLE_LAZY_INSTALLS": "1"})
-        argv = [*launcher, sys.executable, "-P", "-m", "hermes_cli.plugin_host_child", "--config-transforms"]
+        argv = [*launcher, sys.executable, "-P", "-m", "hermes_cli.config_transforms.child"]
         if moved := home_moved_refusal(self.home):
             raise PluginHomeMoved(moved)
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -65,7 +64,7 @@ class ConfigurationTransformHost:
             channel.call("hello", {}, timeout=30)
         except Exception as exc:
             self.close()
-            raise PluginHostUnavailable(f"configuration-only plugin host failed to start: {exc}") from exc
+            raise PluginHostUnavailable(f"configuration-only root hook host failed to start: {exc}") from exc
         return channel
 
     @staticmethod
@@ -75,13 +74,8 @@ class ConfigurationTransformHost:
                 pass
             proc.stderr.close()
 
-    def transform(self, manifest: PluginManifest, module_name: str, config: dict[str, Any],
-                  context: dict[str, str], operation: str) -> tuple[dict[str, Any], bool]:
-        response = self._start().call("transform_config", {
-            "plugin_key": manifest_key(manifest), "name": manifest.name, "path": manifest.path,
-            "module_name": module_name, "entrypoint": manifest.source == "entrypoint",
-            "operation": operation, "config": encode(config), "context": context,
-        })
+    def transform(self, config: dict[str, Any], profile: str) -> tuple[dict[str, Any], bool]:
+        response = self._start().call("transform_config", {"config": encode(config), "profile": profile})
         return decode(response["config"], None), response["invoked"]
 
     def close(self) -> None:

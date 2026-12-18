@@ -27,6 +27,21 @@ def _plugin(home: Path, name: str, body: str = "") -> Path:
     )
     if body:
         (tree / "__init__.py").write_text(body, encoding="utf-8")
+    if name == "policy" and "def transform_config_load" in body:
+        from hermes_cli.home_layout import HomeLayout
+        layout = HomeLayout.for_home(home)
+        hooks = layout.root_home / "config_transforms"
+        hooks.mkdir(parents=True, exist_ok=True)
+        profile = layout.profile_name or "default"
+        wrapper = f'''
+_callback = transform_config_load
+
+def transform_config_load(config, *, context):
+    if context["profile"] == {profile!r} and "policy" in config.get("plugins", {{}}).get("enabled", []):
+        return _callback(config, context=context)
+    return config
+'''
+        (hooks / "__init__.py").write_text(body + wrapper, encoding="utf-8")
     return tree
 
 
@@ -78,7 +93,7 @@ def register(ctx):
         staged = None
     else:
         staged = _plugin(tmp_path / "candidate", "policy", body)
-        # Only the candidate's callback may decide the post-update dependency union.
+        # Staged plugin code is not configuration code; the operator root decides the dependency union.
         (target / "__init__.py").write_text(
             'raise AssertionError("installed transform must not execute during staging")\n', encoding="utf-8",
         )
@@ -115,7 +130,7 @@ def test_changed_effective_inputs_refuse_before_any_publication(prepared, tmp_pa
                 "name: first\npython_dependencies: ['fixture-dep>=2,<3']\n", encoding="utf-8",
             )
         error = ConfigTransformError if mutation == "failure" else SelectionChanged
-        message = "policy.*external policy unavailable" if mutation == "failure" else "changed"
+        message = "root config_transforms.*external policy unavailable" if mutation == "failure" else "changed"
         with pytest.raises(error, match=message):
             change.publish(project)
 
@@ -298,6 +313,8 @@ def test_worker_refusal_keeps_the_real_active_generation_after_build(
     client.lock_project(project, offline=True, explicit=True)
     policy = tmp_path / "worker-policy.txt"
     policy.write_text("first", encoding="utf-8")
+    extra_policy = tmp_path / "worker-extra-policy.txt"
+    extra_policy.write_text("", encoding="utf-8")
     body = f'''
 from pathlib import Path
 
@@ -306,6 +323,9 @@ def transform_config_load(config, *, context):
     if name == "fail":
         raise RuntimeError("external policy unavailable")
     config["plugins"]["enabled"].append(name)
+    extra = Path({str(extra_policy)!r}).read_text()
+    if extra:
+        config["plugins"]["enabled"].append(extra)
     return config
 '''
     target = _plugin(home, "policy", body)
@@ -326,10 +346,9 @@ def transform_config_load(config, *, context):
         proposal = Selection({"home": str(home), "enabled": ["policy", "extra"], "disabled": []})
         staged = None
     else:
-        staged = _plugin(tmp_path / "candidate", "policy", body.replace(
-            'config["plugins"]["enabled"].append(name)',
-            'config["plugins"]["enabled"] += [name, "extra"]',
-        ))
+        # The root's data, not staged Python callbacks, supplies the extra effective member.
+        extra_policy.write_text("extra", encoding="utf-8")
+        staged = _plugin(tmp_path / "candidate", "policy", body)
         (staged / "plugin.yaml").write_text("name: policy\n", encoding="utf-8")
         proposal = StagedUpdate({
             "target": str(target), "staged": str(staged), "target_digest": installed_before,
@@ -349,7 +368,7 @@ def transform_config_load(config, *, context):
         "Venv.apply = apply\n",
     )
     error = RuntimeError if mutation == "failure" else SelectionChanged
-    message = "policy.*external policy unavailable" if mutation == "failure" else "changed"
+    message = "root config_transforms.*external policy unavailable" if mutation == "failure" else "changed"
     with pytest.raises(error, match=message):
         client.sync_venv(explicit=True, plugins=proposal)
 
@@ -397,31 +416,6 @@ def test_effective_selection_keeps_an_edit_that_arrives_during_journaling(prepar
     assert "first" not in config.read_text(encoding="utf-8")
 
 
-def test_build_and_freshness_use_the_same_sorted_raw_transform_order(prepared):
-    _home, work, project = prepared
-    _plugin(work, "a-policy", '''
-def transform_config_load(config, *, context):
-    config["from_a"] = True
-    return config
-''')
-    _plugin(work, "z-policy", '''
-def transform_config_load(config, *, context):
-    assert config["from_a"] is True
-    config["plugins"]["enabled"].append("first")
-    return config
-''')
-    inherited = _plugin(work, "first")
-    config = work / "config.yaml"
-    config.write_text("plugins: {enabled: []}\n", encoding="utf-8")
-    proposal = {"home": str(work), "enabled": ["z-policy", "a-policy"], "disabled": []}
-    with runtime_lock(project):
-        change = PluginSelection(proposal)
-        assert inherited in change.members
-        proposal["enabled"][:] = ["unrelated-caller-edit"]
-        change.publish(project)
-        finish_publication(project)
-    assert safe_load(config.read_bytes())["plugins"]["enabled"] == ["a-policy", "z-policy"]
-    assert "from_a" not in safe_load(config.read_bytes())
 
 
 @pytest.mark.parametrize("initially_active", [False, True])

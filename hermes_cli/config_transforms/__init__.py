@@ -1,11 +1,13 @@
-"""Config transforms: ``composer`` owns detached composition; ``runtime`` adapts native plugins."""
+"""Root-home hooks: ``root`` loads profile-bound code; ``cache`` retains input descriptors.
 
-from .composer import ConfigTransformAdapter, ConfigTransformError, compose_config
-from .runtime import ConfigTransformPass
+``runtime`` owns bootstrap/bypass handling; ``errors`` validates synchronous results.
+``dependencies``, ``host`` and ``child`` keep PM execution composition-local.
+"""
 
-CONFIG_TRANSFORMS_VERSION = 1
+from .errors import ConfigTransformError
+from .root import ConfigTransformPass
 
-__all__ = [
-    "CONFIG_TRANSFORMS_VERSION", "ConfigTransformAdapter", "ConfigTransformError",
-    "ConfigTransformPass", "compose_config",
-]
+# Version 2 replaces plugin callbacks with root-home hooks and raw/preserve save context.
+CONFIG_TRANSFORMS_VERSION = 2
+
+__all__ = ["CONFIG_TRANSFORMS_VERSION", "ConfigTransformError", "ConfigTransformPass"]

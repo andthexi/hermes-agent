@@ -11,9 +11,11 @@ from hermes_cli.config_transforms.dependencies import compose_dependency_config
 
 
 def callback(home, name, body):
-    tree = home / "plugins" / name
-    tree.mkdir(parents=True)
-    (tree / "plugin.yaml").write_text(f"name: {name}\n", encoding="utf-8")
+    from hermes_cli.home_layout import HomeLayout
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").touch()
+    tree = HomeLayout.for_home(home).root_home / "config_transforms"
+    tree.mkdir(parents=True, exist_ok=True)
     (tree / "__init__.py").write_text(body, encoding="utf-8")
 
 
@@ -43,18 +45,12 @@ def transform_config_load(config, *, context):
 def register(ctx):
     raise AssertionError("registration is forbidden")
 ''')
-    callback(home, "second", '''import os
-def transform_config_load(config, *, context):
-    config["pids"].append(os.getpid())
-    return config
-''')
     raw = {"plugins": {"enabled": ["first", "second"], "isolation": "host",
                        "host": {"launcher": [sys.executable, str(launcher)]}}}
     result = compose_dependency_config(home, raw, profile="work")
 
     assert marker.read_text() == "started"
-    assert len(result["pids"]) == 2
-    assert result["pids"][0] == result["pids"][1] != os.getpid()
+    assert result["pids"][0] != os.getpid()
     assert not any(name.startswith("hermes_plugins.pm_") for name in sys.modules)
     assert raw["plugins"]["isolation"] == "host"
 
@@ -74,7 +70,7 @@ def transform_config_load(config, *, context):
     monkeypatch.setenv("PM_LAUNCH_CREDENTIAL", "synthetic-secret-must-not-resolve")
     raw = {"plugins": {"enabled": ["policy"], "isolation": "host",
                        "host": {"launcher": [sys.executable, str(launcher), "${PM_LAUNCH_CREDENTIAL}"]}}}
-    with pytest.raises(ConfigTransformError, match=r"policy.*cannot resolve.*launcher"):
+    with pytest.raises(ConfigTransformError, match=r"root config_transforms.*cannot resolve.*launcher"):
         compose_dependency_config(home, raw, profile="default")
     assert not launch_marker.exists()
     assert not callback_marker.exists()
@@ -131,33 +127,3 @@ def transform_config_load(config, *, context):
     raw = {"plugins": {"enabled": ["policy"], "host": {"launcher": ["${UNTRUSTED_PROFILE_COMMAND}"]}}}
     assert compose_dependency_config(home, raw, profile="work")["profile"] == "work"
     assert marker.exists()
-
-
-@pytest.mark.platforms("posix")
-def test_hosted_composition_refuses_home_repointed_between_callbacks(tmp_path):
-    first_home, other_home = tmp_path / "first-home", tmp_path / "other-home"
-    home = tmp_path / "linked-home"
-    marker = tmp_path / "wrong-profile-executed"
-    callback(first_home, "first", f'''import os
-
-def transform_config_load(config, *, context):
-    os.unlink({str(home)!r})
-    os.symlink({str(other_home)!r}, {str(home)!r})
-    return config
-''')
-    callback(first_home, "second", '''
-def transform_config_load(config, *, context):
-    return config
-''')
-    callback(other_home, "second", f'''
-from pathlib import Path
-
-def transform_config_load(config, *, context):
-    Path({str(marker)!r}).touch()
-    return config
-''')
-    home.symlink_to(first_home, target_is_directory=True)
-    raw = {"plugins": {"enabled": ["first", "second"], "isolation": "host"}}
-    with pytest.raises(ConfigTransformError, match="second.*another directory"):
-        compose_dependency_config(home, raw, profile="default")
-    assert not marker.exists()
