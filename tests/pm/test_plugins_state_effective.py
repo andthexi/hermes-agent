@@ -75,7 +75,8 @@ def transform_config_load(config, *, context):
 
 
 @pytest.mark.parametrize("isolation", ["in_process", "host"])
-def test_proposed_activation_precedes_transform_for_cold_named_profile(profile_homes, isolation):
+@pytest.mark.parametrize("warm_cache", [False, True])
+def test_proposed_activation_precedes_transform_for_cold_named_profile(profile_homes, isolation, warm_cache):
     home, work = profile_homes
     (home / "config.yaml").write_text("plugins: {enabled: []}\n", encoding="utf-8")
     root = plugin(work, "policy", '''
@@ -104,8 +105,20 @@ def register(ctx):
       settings: {{keep: true}}
 ''', encoding="utf-8")
     before = path.read_bytes()
+    from pm import plugins_state
+    if warm_cache:
+        with plugins_state.remembering_selections():
+            cache = plugins_state._SelectionCache()
+            cache.read(work)
+            cache.store([home, work])
+    cache_path = home / "cache" / "plugin-selection.json"
+    cache_before = cache_path.read_bytes() if cache_path.exists() else None
     selected = enabled_selection(proposed_home=work, enabled=["policy"],
                                  disabled=["parked", "model-providers/parked-model"])
+    assert (cache_path.read_bytes() if cache_path.exists() else None) == cache_before
+    if cache_before is not None:
+        assert b"settings" not in cache_before
+        assert b"isolation" not in cache_before
 
     assert selected == {work / "plugins": [("policy", root), ("ordinary", ordinary),
                                           ("memory-member", None), ("model-providers/model-member", provider)]}

@@ -48,6 +48,40 @@ def test_hydration_reset_and_snapshot_share_canonical_home_key(tmp_path, monkeyp
         registry._reset_registry_for_tests()
 
 
+def test_routed_hydration_refreshes_changed_config_and_keeps_last_good_on_read_failure(tmp_path, monkeypatch):
+    home = tmp_path / "profile"
+    home.mkdir()
+    calls = []
+
+    class _RefreshProbe(_HomeKeyProbe):
+        def fetch(self, cfg: dict, home_path: Path) -> FetchResult:
+            calls.append(cfg["value"])
+            return FetchResult(secrets={"HOME_KEY_PROBE_TOKEN": cfg["value"]})
+
+    registry._reset_registry_for_tests()
+    registry.register_source(_RefreshProbe(), replace=True)
+    monkeypatch.delenv("HOME_KEY_PROBE_TOKEN", raising=False)
+    env_loader.reset_secret_source_cache()
+    try:
+        config_path = home / "config.yaml"
+        config_path.write_text("secrets:\n  homekeyprobe:\n    enabled: true\n    value: first\n", encoding="utf-8")
+        assert env_loader.hydrate_profile_secret_sources(home) == {"HOME_KEY_PROBE_TOKEN": "first"}
+        assert env_loader.secret_sources_ready(home)
+        config_path.write_text("secrets:\n  homekeyprobe:\n    enabled: true\n    value: second-value\n", encoding="utf-8")
+        assert not env_loader.secret_sources_ready(home)
+        assert env_loader.hydrate_profile_secret_sources(home) == {"HOME_KEY_PROBE_TOKEN": "second-value"}
+        config_path.write_text("secrets: [unclosed", encoding="utf-8")
+        assert env_loader.hydrate_profile_secret_sources(home) == {"HOME_KEY_PROBE_TOKEN": "second-value"}
+        assert calls == ["first", "second-value"]
+        config_path.write_text("secrets: {}\n", encoding="utf-8")
+        assert env_loader.hydrate_profile_secret_sources(home) == {}
+        assert env_loader.get_secret_source_values(home) == {}
+        assert "HOME_KEY_PROBE_TOKEN" not in os.environ
+    finally:
+        env_loader.reset_secret_source_cache()
+        registry._reset_registry_for_tests()
+
+
 def test_dotenv_apply_restore_and_revoke_share_canonical_home_key(tmp_path, monkeypatch):
     home, alias = tmp_path / "profile", tmp_path / "alternate-spelling"
     for path in (home, alias):

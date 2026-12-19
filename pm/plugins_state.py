@@ -353,7 +353,15 @@ def enabled_selection(*, proposed_home=None, enabled=None, disabled=None, instal
         for home in homes:
             # ONE parse per home feeds both queries (enabled + provider).
             try:
-                config = cache.read(home)
+                from hermes_cli.home_layout import HomeLayout
+                try:
+                    (HomeLayout.for_home(home).root_home / "config_transforms").lstat()
+                except FileNotFoundError:
+                    config = cache.read(home)
+                else:
+                    # Fixed-root transforms consume the complete raw document. The shared
+                    # selection-only cache must not discard settings or persist them in the root.
+                    config = read_home_selection(home)
             except ValueError as exc:
                 if not skip_invalid_secondary or home == homes[0]:
                     raise

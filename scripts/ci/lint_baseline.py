@@ -696,10 +696,10 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
     try:
         ty_cmd: str | list[str] = args.ty_bin if args.ty_bin != "ty" else resolve_ty(repo)
         with _ty_analysis_python(args.ty_python) as ty_python, _base_worktree(repo, base_sha) as wt:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                f_head = pool.submit(_run_ty, repo, None, ty_cmd, ty_python=ty_python)
-                f_base = pool.submit(_run_ty, wt, None, ty_cmd, ty_python=ty_python)
-                head_ty, base_ty = f_head.result(), f_base.result()
+            # The outer runner's one-job cap cannot bound these full-repository scans.
+            # Keep both sides and their pinned analysis environment, but never overlap them.
+            head_ty = _run_ty(repo, None, ty_cmd, ty_python=ty_python)
+            base_ty = _run_ty(wt, None, ty_cmd, ty_python=ty_python)
     except RuntimeError as exc:
         print(f"ty gate failed: {exc}", file=sys.stderr)
         return 2
