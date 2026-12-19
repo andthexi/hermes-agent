@@ -644,10 +644,16 @@ def plan_checks(
     extra_full = [name for name, triggered in full_triggers.items() if triggered and name != "shebangs"]
     guards = _select_fast_guards(changed, full_shebangs=full_triggers["shebangs"], extra_full=extra_full)
     if guards and (repo / "scripts/check").is_file():
-        guards_argv = [sys.executable, str(repo / "scripts/check"), "--only", ",".join(guards)]
-        if base != _EMPTY_TREE:
-            guards_argv.extend(["--base", base])
-        jobs.append(CheckJob(f"fast guards ({','.join(guards)})", tuple(guards_argv), repo))
+        # Health can consume most of one child budget; aggregating every guard with it
+        # makes a serial runner time out despite individually bounded checks.
+        groups = [[name for name in guards if name != "health"]]
+        if "health" in guards:
+            groups.append(["health"])
+        for group in filter(None, groups):
+            guards_argv = [sys.executable, str(repo / "scripts/check"), "--only", ",".join(group), "--commit", head]
+            if base != _EMPTY_TREE:
+                guards_argv.extend(["--base", base])
+            jobs.append(CheckJob(f"fast guards ({','.join(group)})", tuple(guards_argv), repo))
 
     js_jobs, notes = _plan_js_jobs(
         repo, changed, existing_set, base, has_js_tools=has_js_tools, oxlint_bin=oxlint_bin
