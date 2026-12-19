@@ -2,8 +2,8 @@
 """Fast changed-files-only pre-push check: ruff, oxlint, tsrs, and diff/path-scoped guards.
 
 Runs only the checks relevant to files changed in the pushed range (destination remote SHA when
-available from git hook stdin, else merge-base with ``origin/main``), executing Python and
-TypeScript lanes in parallel so clean-HEAD pushes stay fast while catching broken diffs before CI.
+available from git hook stdin, else merge-base with ``origin/main``), executing one check job
+at a time so memory-heavy Python and TypeScript lanes cannot overlap inside a hook worker.
 Dirty or non-HEAD pushes materialize an isolated snapshot and run both the pushed commit's
 ``scripts/check`` and the same workspace JS/TS lint + typecheck lane.
 
@@ -686,8 +686,8 @@ def _execute_jobs(
         for job in jobs:
             print(f"{job.label}: {' '.join(job.argv)}")
         return 0
-    workers = min(len(jobs), max(os.cpu_count() or 1, 2))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    # CPU count is not a safe memory budget for concurrent linters/typecheckers.
+    with ThreadPoolExecutor(max_workers=1) as pool:
         results = list(pool.map(lambda j: _run_job(j, env=env), jobs))
     failed = [r for r in results if r[1] != 0]
     for job, code, output, elapsed in results:
@@ -829,6 +829,36 @@ def _run_snapshot_js_lane(
     return _execute_jobs(js_jobs, dry_run=dry_run, env=js_env)
 
 
+def _snapshot_check_names(check_script: Path) -> list[str] | None:
+    """Read the candidate's own default selectors without importing or changing it."""
+    tree = ast.parse(check_script.read_text(encoding="utf-8-sig"), filename=str(check_script))
+    groups: dict[str, list[str]] = {}
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if not isinstance(target, ast.Name):
+            continue
+        if target.id in {"_GUARDS", "_DIFF_GUARDS"}:
+            groups[target.id] = list(ast.literal_eval(node.value))
+        elif target.id == "_CHECKS":
+            if not isinstance(node.value, (ast.Tuple, ast.List)):
+                raise RuntimeError("candidate scripts/check has an unsupported default check list")
+            names: list[str] = []
+            for item in node.value.elts:
+                if isinstance(item, ast.Starred) and isinstance(item.value, ast.Name) and item.value.id in groups:
+                    names.extend(groups[item.value.id])
+                elif isinstance(item, ast.Constant) and isinstance(item.value, str):
+                    names.append(item.value)
+                else:
+                    raise RuntimeError("candidate scripts/check has an unsupported default check selector")
+            if not names or any(not isinstance(name, str) or not name for name in names):
+                raise RuntimeError("candidate scripts/check has an empty or invalid default check list")
+            return names
+    # Older standalone checkers have no selector API; retain their single invocation.
+    return None
+
+
 def _judge_commit_snapshot(
     repo: Path, local_sha: str, *, base: str | None = None, dry_run: bool = False
 ) -> int:
@@ -870,20 +900,25 @@ def _judge_commit_snapshot(
         if base is not None and base != _EMPTY_TREE:
             check_argv.extend(["--base", base])
         check_argv.extend(["--commit", local_sha])
-        if dry_run:
-            print(f"snapshot check: {' '.join(check_argv)}")
-        else:
-            run_env = {k: v for k, v in os.environ.items() if k not in ("GIT_INDEX_FILE", "GIT_WORK_TREE")}
-            run_env["GIT_DIR"] = git_dir
+        names = _snapshot_check_names(check_script)
+        run_env = {k: v for k, v in os.environ.items() if k not in ("GIT_INDEX_FILE", "GIT_WORK_TREE")}
+        run_env["GIT_DIR"] = git_dir
+        # Old tags carry an uncapped checker. Select every candidate-owned check separately.
+        for name in names if names is not None else [None]:
+            argv = [*check_argv, "--only", name] if name is not None else check_argv
+            if dry_run:
+                print(f"snapshot check: {' '.join(argv)}")
+                continue
             proc = subprocess.run(
-                check_argv,
+                argv,
                 cwd=tree_dir,
                 env=run_env,
                 stdin=subprocess.DEVNULL,
                 timeout=900,
                 check=False,
             )
-            check_rc = proc.returncode
+            if proc.returncode != 0 and check_rc == 0:
+                check_rc = proc.returncode
         js_rc = _run_snapshot_js_lane(repo, tree_dir, git_dir, index_file, effective_base, changed, dry_run=dry_run)
         return check_rc if check_rc != 0 else js_rc
 

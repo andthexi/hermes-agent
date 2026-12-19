@@ -218,12 +218,14 @@ def _run_jobs(jobs: dict[str, _Job], root: Path = REPO) -> dict[str, tuple[int, 
     def _run_external() -> None:
         if not external:
             return
-        with ThreadPoolExecutor(max_workers=len(external)) as pool:
+        # Full snapshots used to launch every checker in one memory-limited hook worker.
+        with ThreadPoolExecutor(max_workers=1) as pool:
             ext_results.update(dict(zip(external, pool.map(_run, external.values()), strict=True)))
 
-    guard_results = run_guards(in_proc, root, on_started=_run_external) if in_proc else {}
-    if not in_proc:
-        _run_external()
+    guard_results = {}
+    for name in in_proc:
+        guard_results.update(run_guards([name], root))
+    _run_external()
     combined = {**guard_results, **ext_results}
     return {name: combined[name] for name in jobs}
 

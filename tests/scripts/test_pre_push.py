@@ -166,6 +166,33 @@ def test_from_stdin_uses_snapshot_for_non_head_or_dirty_tree(tmp_path, monkeypat
     assert snapped == [main_sha]
 
 
+def test_snapshot_checks_all_candidate_selectors_after_failure(tmp_path):
+    repo = _init_repo(tmp_path)
+    marker = tmp_path / "selectors.txt"
+    (repo / "scripts/check").write_text(
+        "import argparse, pathlib\n"
+        "_GUARDS = {'first': []}\n"
+        "_DIFF_GUARDS = {'later': []}\n"
+        "_CHECKS = (*_GUARDS, *_DIFF_GUARDS, 'future')\n"
+        "p = argparse.ArgumentParser()\n"
+        "p.add_argument('--only', required=True)\n"
+        "p.add_argument('--base')\n"
+        "p.add_argument('--commit')\n"
+        "args = p.parse_args()\n"
+        f"with pathlib.Path({str(marker)!r}).open('a', encoding='utf-8') as out:\n"
+        "    out.write(args.only + '\\n')\n"
+        "raise SystemExit(1 if args.only == 'first' else 0)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "scripts/check")
+    _git(repo, "commit", "-q", "-m", "candidate selector contract")
+    target = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "tag", "-a", "candidate", "-m", "annotated candidate")
+    (repo / "scripts/check").write_text("raise RuntimeError('dirty checkout must not run')\n", encoding="utf-8")
+    assert pre_push._judge_commit_snapshot(repo, "candidate", base=target + "^1") == 1
+    assert marker.read_text(encoding="utf-8").splitlines() == ["first", "later", "future"]
+
+
 def test_judge_commit_snapshot_runs_pushed_commits_own_checker(tmp_path):
     repo = _init_repo(tmp_path)
     marker = tmp_path / "committed_ran.txt"
