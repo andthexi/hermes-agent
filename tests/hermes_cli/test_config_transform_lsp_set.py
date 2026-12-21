@@ -17,9 +17,11 @@ def transform_config_load(config, *, context):
     return config
 
 def transform_config_save(config, *, context):
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+
     # The required schema migration uses save_config; the subsequent raw edit does not.
     assert context["raw_config"]["_config_version"] == 59
-    assert config["_config_version"] == 60
+    assert config["_config_version"] == DEFAULT_CONFIG["_config_version"]
     assert ("raw_probe",) in context["preserve_keys"]
     assert config["raw_probe"] == context["raw_config"]["raw_probe"]
     return config
