@@ -106,6 +106,7 @@ def _finalize_root_load(target_path: Path, snapshot: TransformSnapshot | None, c
 def _merge_user_config_into(
     target_path: Path, path_key: str, config: dict[str, Any], write_backup: bool, *,
     user_sig: tuple[Any, ...], cache_sig: tuple[Any, ...], policy: tuple[Any, ...], backup: bool = True,
+    stable_version: tuple[Any, ...] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], TransformSnapshot, bool]:
     from hermes_cli import config as _config
     from hermes_cli.config_backend import read_config_doc
@@ -117,7 +118,8 @@ def _merge_user_config_into(
         raise TypeError(f"top-level YAML must be a mapping, got {type(loaded_doc).__name__}")
     original_user_config = loaded_doc or {}
     from hermes_cli.config_transforms.cache import capture_transform
-    snapshot = capture_transform(target_path, original_user_config, (user_sig, cache_sig), view="merged", policy=policy)
+    snapshot = capture_transform(target_path, original_user_config, (user_sig, cache_sig), view="merged", policy=policy,
+                                 stable_version=stable_version)
     user_config, transformed = snapshot.candidate.apply(original_user_config, "load")
     snapshot.validate(target_path, operation="load")
     if backup:

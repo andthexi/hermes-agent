@@ -29,12 +29,13 @@ class TransformSnapshot:
     view: str
     policy: tuple[Any, ...]
     env_snapshot: dict[str, Any]
+    stable_version: tuple[Any, ...]
 
     @property
     def cacheable(self) -> bool:
         return self.dependencies is not None
 
-    def current(self, config_path: Path, view: str, policy: tuple[Any, ...]) -> bool:
+    def current(self, config_path: Path, view: str, policy: tuple[Any, ...], *, transaction: bool = False) -> bool:
         from hermes_cli.config import _load_config_cache_sig
 
         candidate = self.candidate
@@ -44,14 +45,16 @@ class TransformSnapshot:
             return False
         if not candidate.bypassed:
             assert_named_profile_home_live(candidate.home)
+        version_current = (self.stable_version == _load_config_cache_sig(config_path, always_digest=True)
+                           if transaction else self.native_version == _load_config_cache_sig(config_path))
         return (
-            self.native_version == _load_config_cache_sig(config_path)
+            version_current
             and env_snapshot_current(self.env_snapshot)
             and (candidate.hooks is None or self.dependencies == dependency_versions(candidate.hooks.watch_files))
         )
 
     def validate(self, config_path: Path, *, operation: str) -> None:
-        if not self.current(config_path, self.view, self.policy):
+        if not self.current(config_path, self.view, self.policy, transaction=True):
             raise ConfigTransformError("root config_transforms", operation, "configuration inputs changed during transformation")
 
 
@@ -96,17 +99,22 @@ def _last_good_empty_mapping(config_path: Path) -> TransformSnapshot | None:
 
 def capture_transform(
     config_path: Path, raw: dict[str, Any], native_version: tuple[Any, ...], *,
-    view: str, policy: tuple[Any, ...], operation: str = "load",
+    view: str, policy: tuple[Any, ...], operation: str = "load", stable_version: tuple[Any, ...] | None = None,
 ) -> TransformSnapshot:
     from hermes_cli.config import _env_ref_snapshot
+    from hermes_cli.config import _load_config_cache_sig
 
+    # Cache keys deliberately settle after two seconds; a transaction fence must not.
+    if stable_version is None:
+        stable_version = _load_config_cache_sig(config_path, always_digest=True)
     env_snapshot = _env_ref_snapshot(raw)
     candidate = ConfigTransformPass(config_path.parent, raw)
     candidate.prepare("save" if operation == "save" else "load")
     dependencies = dependency_versions(candidate.hooks.watch_files) if candidate.hooks is not None else ()
     if dependencies is None and candidate.hooks is not None and candidate.hooks.watch_files is not None:
         logger.warning("Root config transforms are uncached: a declared input is not a readable file")
-    return TransformSnapshot(candidate, native_version, dependencies, get_config_backend(), view, policy, env_snapshot)
+    return TransformSnapshot(candidate, native_version, dependencies, get_config_backend(), view, policy, env_snapshot,
+                             stable_version)
 
 
 def cached_transform_current(payload: tuple[Any, ...], config_path: Path, view: str,

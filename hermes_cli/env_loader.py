@@ -1697,9 +1697,10 @@ def _load_secrets_config(home_path: Path) -> dict:
     if bootstrap is not None:
         return bootstrap.get("secrets") or {}
     config_path = home_path / "config.yaml"
+    stable_version = config._load_config_cache_sig(config_path, always_digest=True)
     native_version = config._load_config_cache_sig(config_path)
     raw = _read_secret_user_config(home_path) if config_exists(config_path) else {}
-    snapshot = capture_transform(config_path, raw, native_version, view="secrets", policy=())
+    snapshot = capture_transform(config_path, raw, native_version, view="secrets", policy=(), stable_version=stable_version)
     data, transformed = snapshot.candidate.apply(raw, "load")
     from hermes_cli.config import _expand_env_vars
     from hermes_cli.managed_scope import apply_managed_overlay

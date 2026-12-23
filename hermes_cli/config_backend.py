@@ -565,6 +565,34 @@ def config_cache_version_or_none(config_path: PathLike) -> Optional[tuple[Any, .
         return None
 
 
+def load_config_cache_sig(config_path: Path, *, ignore_user: bool = False,
+                          always_digest: bool = False) -> tuple[Optional[tuple[Any, ...]], Optional[tuple[Any, ...]]]:
+    """User and merged cache signatures; transaction fences keep local digests stable.
+
+    Normal cache keys deliberately settle to stat-only after the racy window. Opaque
+    non-file backend versions retain their backend semantics in either mode.
+    """
+    from hermes_cli import managed_scope
+    from utils import file_cache_version
+
+    try:
+        user_sig = None if ignore_user else config_cache_version(config_path)
+        if always_digest and user_sig is not None and isinstance(_route(config_path)[0], FileBackend):
+            user_sig = file_cache_version(config_path, always_digest=True)
+    except FileNotFoundError:
+        user_sig = None
+    managed_dir = managed_scope.get_managed_dir()
+    try:
+        managed_sig = file_cache_version(managed_dir / "config.yaml", always_digest=always_digest) if managed_dir else (0, 0, 0, 0, "")  # config-reader: ok — managed overlay
+    except OSError:
+        managed_sig = (0, 0, 0, 0, "")
+    if ignore_user:
+        return None, (0, 0, 0, 0, "", *managed_sig)
+    if user_sig is None and managed_sig == (0, 0, 0, 0, ""):
+        return None, None
+    return user_sig, (*(user_sig or (0, 0, 0, 0, "")), *managed_sig)
+
+
 def config_version_or_none(config_path: PathLike) -> Optional[tuple[Any, ...]]:
     """:func:`config_version`, or None when the config is absent or cannot be stat'ed."""
     try:

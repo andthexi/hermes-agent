@@ -52,6 +52,7 @@ from hermes_cli.config_credential_values import (
 from hermes_cli.config_backend import (
     ConfigWriteError, config_cache_version, config_destination, config_exists, file_mode_manager,
     get_config_backend, path_write_lock as _path_write_lock, probe_config_readable, read_config_doc, refuse_ignored_write,
+    load_config_cache_sig as _load_config_cache_sig,
     supports_file_tooling, user_config_ignored, versioned_cache_entry, versioned_cache_value,
     write_config_document)
 from hermes_cli.config_read_errors import (
@@ -1850,27 +1851,6 @@ def apply_terminal_config_to_env(
     return target
 
 
-def _load_config_cache_sig(config_path: Path, *, ignore_user: bool = False) -> tuple[Optional[tuple[Any, ...]], Optional[tuple[Any, ...]]]:
-    """Return ``(user_sig, cache_sig)`` for ``_LOAD_CONFIG_CACHE`` (racy-clean guarded, see ``config_cache_version``).
-    The managed config file's signature is folded in (zeros = none) so editing it invalidates
-    the merged result. ``cache_sig`` is None only when neither file exists (nothing to cache on),
-    except for *ignore_user* (the ``--ignore-user-config`` defaults view), signed by the managed file alone."""
-    try:
-        user_sig: Optional[tuple[Any, ...]] = None if ignore_user else config_cache_version(config_path)
-    except FileNotFoundError:
-        user_sig = None
-    managed_dir = managed_scope.get_managed_dir()
-    try:
-        managed_sig = file_cache_version(managed_dir / "config.yaml") if managed_dir else (0, 0, 0, 0, "")  # config-reader: ok — managed overlay
-    except OSError:
-        managed_sig = (0, 0, 0, 0, "")
-    if ignore_user:
-        return None, (0, 0, 0, 0, "", *managed_sig)
-    if user_sig is None and managed_sig == (0, 0, 0, 0, ""):
-        return None, None
-    return user_sig, (*(user_sig or (0, 0, 0, 0, "")), *managed_sig)
-
-
 def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: Exception) -> Optional[dict[str, Any]]:
     """Warn about a parse failure and return the last-known-good config, or None (-> defaults).
     A parse failure must not silently replace the effective config with defaults — that drops
@@ -1992,6 +1972,7 @@ def _load_config_impl(
     with _CONFIG_LOCK:
         if not explicit:
             ensure_hermes_home()
+        stable_version = _load_config_cache_sig(target_path, ignore_user=ignored, always_digest=True)
         user_sig, cache_sig = _load_config_cache_sig(target_path, ignore_user=ignored)
         if (hit := _usable_load_hit(path_key, cache_sig, fail_closed, policy=policy)) is not None:
             return copy_config(hit) if want_deepcopy else hit
@@ -2002,7 +1983,7 @@ def _load_config_impl(
             try:
                 config, original_user_config, transform_snapshot, transformed_empty_mapping = _merge_user_config_into(
                     target_path, path_key, config, write_backup, user_sig=user_sig, cache_sig=cache_sig,
-                    policy=policy, backup=backup)
+                    policy=policy, backup=backup, stable_version=stable_version)
             except ConfigTransformError:
                 raise
             except Exception as exc:
@@ -2018,7 +1999,8 @@ def _load_config_impl(
                     _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, fallback, {})
                 return copy.deepcopy(fallback) if want_deepcopy else fallback
         if transform_snapshot is None and not ignored:
-            transform_snapshot = capture_transform(target_path, {}, (user_sig, cache_sig), view="merged", policy=policy)
+            transform_snapshot = capture_transform(target_path, {}, (user_sig, cache_sig), view="merged", policy=policy,
+                                                   stable_version=stable_version)
             user_config, _ = transform_snapshot.candidate.apply({}, "load")
             config = _deep_merge(config, user_config)
         normalized = _canonicalize_config(config)
@@ -2126,11 +2108,12 @@ def save_config(
             from hermes_cli.config_transforms.runtime import _bypassed
             if apply_transforms and not _bypassed():
                 from hermes_cli.config_backend import keeping_read_base
+                stable_version = _load_config_cache_sig(config_path, always_digest=True)
                 native_version = _load_config_cache_sig(config_path)
                 raw_selection = keeping_read_base(lambda: require_readable_config_before_write(config_path))
                 caller_preserve_keys = set(preserve_keys or ())
                 snapshot = capture_transform(config_path, raw_selection, native_version,
-                                             view="save", policy=(), operation="save")
+                                             view="save", policy=(), operation="save", stable_version=stable_version)
                 effective_preserve_keys = _explicit_config_paths(raw_selection) | caller_preserve_keys
                 config, transformed = snapshot.candidate.apply(
                     config, "save", preserve_keys=effective_preserve_keys, caller_preserve_keys=caller_preserve_keys)
@@ -2437,27 +2420,27 @@ def custom_endpoint_key_env(identity: str) -> str:
     return f"HERMES_CUSTOM_{slug}_API_KEY" if slug else "HERMES_CUSTOM_API_KEY"
 
 
-def remove_env_value(key: str) -> bool:
-    """Remove a key from ~/.hermes/.env and os.environ; True if it was found and removed."""
+def remove_env_value(key: str, *, only_if_stored: bool = False) -> bool:
+    """Remove a key from ~/.hermes/.env and os.environ (``only_if_stored``: keep one .env never held); True if found."""
     if _env_write_blocked(key, "remove"):
         return False
     if not _ENV_VAR_NAME_RE.match(key):
         raise ValueError(f"Invalid environment variable name: {key!r}")
     env_path = get_env_path()
     if not env_path.exists():
-        _publish_env_value(key, None)
+        if not only_if_stored:
+            _publish_env_value(key, None)
         return False
-
     from hermes_cli.env_loader import remove_whole_dotenv_assignments
     with _env_write_lock(env_path):  # a quoted value over several lines: whole assignments, as dotenv reads them
         found = remove_whole_dotenv_assignments(env_path, key, _write_env_lines)
         if found is None:
             lines = _read_env_lines(env_path)
             new_lines = [line for line in lines if not _env_line_defines_key(line, key)]
-            found = len(new_lines) < len(lines)
-            if found:
+            if found := len(new_lines) < len(lines):
                 _write_env_lines(env_path, new_lines, preserve_mode=True)
-    _publish_env_value(key, None)
+    if found or not only_if_stored:
+        _publish_env_value(key, None)
     invalidate_env_cache()
     return found
 

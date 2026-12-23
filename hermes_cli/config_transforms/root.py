@@ -116,7 +116,7 @@ def dependency_versions(paths: tuple[Path, ...] | None) -> tuple[Any, ...] | Non
             st = path.stat()
             if not stat.S_ISREG(st.st_mode):
                 return None
-            version = file_cache_version(path, st)
+            version = file_cache_version(path, st, always_digest=True)
             if str(version[-1]).startswith("<"):
                 return None
             versions.append(version)

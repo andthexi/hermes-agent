@@ -193,6 +193,7 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
     if (warm := _unlocked_effective_hit(config_path, path_key, fail_closed, policy=policy)) is not None:
         return warm
     with _config._CONFIG_LOCK:
+        stable_version = _config._load_config_cache_sig(config_path, always_digest=True)
         user_sig, cache_sig = _config._load_config_cache_sig(config_path)
         if cache_sig is not None and (hit := _effective_cache_hit(path_key, cache_sig, policy=policy)) is not None:
             effective, env_snapshot, root_is_mapping = hit
@@ -233,7 +234,8 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
                 _record_parsed_user_raw(config_path, path_key, user_sig, raw, backup, allow_backup=allow_backup)
 
         root_is_mapping = _check_effective_root(config_path, fail_closed, root_is_mapping)
-        transform_snapshot = capture_transform(config_path, raw, (user_sig, cache_sig), view="effective", policy=policy)
+        transform_snapshot = capture_transform(config_path, raw, (user_sig, cache_sig), view="effective", policy=policy,
+                                               stable_version=stable_version)
         empty_mapping, root_is_mapping = _resolve_empty_mapping_kind(
             config_path, transform_snapshot, unknown_empty_kind, empty_mapping, root_is_mapping)
         raw, transformed = transform_snapshot.candidate.apply(raw, "load")

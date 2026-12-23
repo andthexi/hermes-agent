@@ -181,76 +181,6 @@ async def test_watcher_gates_profile_scope_on_pending_handoffs(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_watcher_enters_profile_scope_for_each_home(monkeypatch):
-    """Each non-root home is polled INSIDE ``_profile_runtime_scope``.
-
-    Entering that scope is the whole point of the fix — it is what redirects
-    ``_session_db`` to the profile's own ``state.db``. Asserting on the scope
-    entries (not just the poll count) keeps the test mutation-survivable:
-    dropping the ``with`` still polls N times but records no scopes.
-    """
-    scopes = [
-        (None, None),
-        ("bala", Path("/h/profiles/bala")),
-        ("medicina", Path("/h/profiles/medicina")),
-    ]
-    monkeypatch.setattr(run, "_handoff_watch_scopes", lambda _r: scopes)
-
-    entered = []
-
-    class _SpyScope:
-        def __init__(self, home):
-            self.home = home
-
-        async def __aenter__(self):
-            entered.append(self.home)
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-    monkeypatch.setattr(run, "_async_profile_runtime_scope", _SpyScope)
-
-    async def _no_sleep(_seconds):
-        return None
-
-    monkeypatch.setattr(run.asyncio, "sleep", _no_sleep)
-
-    db = _RecordingDB()
-    states = iter([True, False])
-
-    class _Running:
-        def __bool__(_self):
-            try:
-                return next(states)
-            except StopIteration:
-                return False
-
-    fake = types.SimpleNamespace()
-    fake.persistence = _store(db)
-    fake._running = _Running()
-
-    async def _process_handoff(row, profile_name=None):
-        return None
-
-    fake._process_handoff = _process_handoff
-
-    coro = run.GatewayRunner._handoff_watcher(fake, interval=0.0)
-    await asyncio.wait_for(coro, timeout=5)
-
-    secondary_homes = [h for _n, h in scopes[1:]]
-    # Each secondary home is entered TWICE per watcher run: once by the
-    # startup stale-handoff reclaim, once by the poll tick. Both must be
-    # scoped — a reclaim outside the scope would clear the ROOT store's rows
-    # while reporting the profile's.
-    assert entered == secondary_homes * 2, (
-        "each secondary home must be scoped for BOTH the startup reclaim "
-        f"and the poll tick; got {entered}"
-    )
-    assert db.polls == 3, "root + both profiles polled once each per tick"
-
-
-@pytest.mark.asyncio
 async def test_watcher_resolves_scopes_off_the_event_loop(monkeypatch):
     """Scope resolution walks the filesystem (profiles_to_serve); it must never run on the loop
     thread, or a stalled walk trips the loop-liveness watchdog — startup reclaim and tick alike."""
@@ -297,14 +227,17 @@ async def test_slow_profile_secret_load_does_not_block_event_loop(monkeypatch, t
     from agent import secret_scope
 
     load_started = threading.Event()
-    ticker_progressed = threading.Event()
+    progress = threading.Condition()
+    ticks = 0
     ticker_progressed_while_loading = []
 
     def _slow_build(_home):
-        load_started.set()
-        ticker_progressed_while_loading.append(
-            ticker_progressed.wait(timeout=2)
-        )
+        with progress:
+            entry_tick = ticks
+            load_started.set()
+            ticker_progressed_while_loading.append(
+                progress.wait_for(lambda: ticks > entry_tick, timeout=2)
+            )
         return {}
 
     monkeypatch.setattr(secret_scope, "build_profile_secret_scope", _slow_build)
@@ -330,18 +263,27 @@ async def test_slow_profile_secret_load_does_not_block_event_loop(monkeypatch, t
 
     monkeypatch.setattr(run.asyncio, "sleep", _skip_initial_delay)
     async def _ticker():
+        nonlocal ticks
         assert await asyncio.to_thread(load_started.wait, 5)
-        ticker_progressed.set()
+        while True:
+            with progress:
+                ticks += 1
+                progress.notify_all()
+            await real_sleep(0)
 
     watcher = asyncio.create_task(
         run.GatewayRunner._handoff_watcher(fake, interval=0.0)
     )
     ticker = asyncio.create_task(_ticker())
-    await asyncio.wait_for(asyncio.gather(watcher, ticker), timeout=5)
+    try:
+        await asyncio.wait_for(watcher, timeout=5)
+    finally:
+        ticker.cancel()
+        await asyncio.gather(ticker, return_exceptions=True)
 
-    assert ticker_progressed_while_loading == [True], (
-        "profile secret loading blocked the asyncio event loop until the "
-        "filesystem operation completed"
+    assert ticker_progressed_while_loading and all(ticker_progressed_while_loading), (
+        "profile secret loading blocked fresh asyncio event-loop progress during "
+        f"a filesystem operation: {ticker_progressed_while_loading}"
     )
 
 

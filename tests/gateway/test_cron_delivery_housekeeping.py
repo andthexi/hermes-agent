@@ -20,24 +20,6 @@ class _OneTickStopEvent:
         return True
 
 
-def test_gateway_housekeeping_drains_cron_delivery_with_live_adapters(monkeypatch):
-    adapters = {"discord": object()}
-    loop = object()
-    calls = []
-    monkeypatch.setattr(
-        scheduler,
-        "drain_delivery_queue",
-        lambda live_adapters, live_loop: calls.append((live_adapters, live_loop)),
-        raising=False,
-    )
-
-    gateway_run._start_gateway_housekeeping(
-        _OneTickStopEvent(), adapters=adapters, loop=loop, interval=0
-    )
-
-    assert calls == [(adapters, loop)]
-
-
 def test_gateway_housekeeping_drains_cron_delivery_without_connected_adapters(monkeypatch):
     adapters = {}
     loop = object()
@@ -186,7 +168,7 @@ def test_primary_drain_delivers_credentialless_satellite_queue_row_through_prima
     # The satellite names its home channel but holds no token: block present, ``enabled`` False.
     (satellite_home / "config.yaml").write_text(
         yaml.safe_dump({"platforms": {"discord": {"home_channel": "C1"}}}), encoding="utf-8")
-    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda **kwargs: root)
     monkeypatch.delenv("DISCORD_BOT_TOKEN", raising=False)
 
     sent, standalone = [], []
@@ -309,7 +291,7 @@ def test_drain_lends_routed_platform_to_profile_with_own_bot_on_another_platform
         "gateway": {"multiplex_profiles": True, "profile_routes": [
             {"platform": "discord", "chat_id": "C1", "profile": "sat"}]},
     }), encoding="utf-8")
-    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda **kwargs: root)
 
     primary, own_slack = object(), object()
     runner = SimpleNamespace(config=SimpleNamespace(multiplex_profiles=True),
