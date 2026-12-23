@@ -59,7 +59,9 @@ from hermes_cli.config_read_errors import (
     _CONFIG_PARSE_FAILURES, EmptyConfigRead, FailedConfigRead,
     _mark_empty_read_saved, _refuse_empty_read_overwrite, _refuse_failed_read, _refuse_overwrite,
     _warn_config_parse_failure, _yaml_error_details, _yaml_error_location, section_mapping)
-from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError, _merge_user_config_into, copy_config
+from hermes_cli.config_store import (
+    ConfigLayer, ConfigStore, OnReadError, _merge_user_config_into, copy_config, private_default_read,
+    usable_load_hit as _usable_load_hit)
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
 
 logger = logging.getLogger(__name__)
@@ -1937,11 +1939,6 @@ def _load_config_cache_hit(path_key: str, cache_sig: Any, *, policy: tuple[Any, 
     return hit if env_snapshot_current(env_snapshot) else None
 
 
-def _usable_load_hit(path_key: str, cache_sig: Any, fail_closed: bool, *, policy: tuple[Any, ...]) -> Optional[dict[str, Any]]:
-    hit = _load_config_cache_hit(path_key, cache_sig, policy=policy)
-    return None if (hit is None or (fail_closed and isinstance(hit, FailedConfigRead))) else hit
-
-
 @one_override_scope_per_read
 def _load_config_impl(
     *, want_deepcopy: bool, config_path: Optional[Path] = None,
@@ -1967,7 +1964,8 @@ def _load_config_impl(
     if path_key in _LOAD_CONFIG_CACHE:
         _, fast_sig = _load_config_cache_sig(target_path, ignore_user=ignored)
         if (hit := _usable_load_hit(path_key, fast_sig, fail_closed, policy=policy)) is not None:
-            return copy_config(hit) if want_deepcopy else hit
+            if not (private := private_default_read(hit, fast_sig)) or explicit:
+                return copy_config(hit) if want_deepcopy or private else hit
 
     with _CONFIG_LOCK:
         if not explicit:
@@ -1975,7 +1973,9 @@ def _load_config_impl(
         stable_version = _load_config_cache_sig(target_path, ignore_user=ignored, always_digest=True)
         user_sig, cache_sig = _load_config_cache_sig(target_path, ignore_user=ignored)
         if (hit := _usable_load_hit(path_key, cache_sig, fail_closed, policy=policy)) is not None:
-            return copy_config(hit) if want_deepcopy else hit
+            if (private := private_default_read(hit, cache_sig)) and not explicit:
+                _note_policy("note_config_policy", (hit.get("security") or {}).get("redact_secrets"))
+            return copy_config(hit) if want_deepcopy or private else hit
         config, original_user_config = copy.deepcopy(DEFAULT_CONFIG), {}
         transform_snapshot = None
         transformed_empty_mapping = False
@@ -2017,7 +2017,7 @@ def _load_config_impl(
         if cache_sig is not None and backup:
             cached_copy = copy.deepcopy(expanded)
             _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, cached_copy, env_snapshot, transform_snapshot)
-            return expanded if want_deepcopy else cached_copy
+            return expanded if want_deepcopy or private_default_read(expanded, cache_sig) else cached_copy
         if cache_sig is None and backup:
             _LOAD_CONFIG_CACHE.pop(path_key, None)
         return expanded
