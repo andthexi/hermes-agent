@@ -167,9 +167,9 @@ describe('ConfigSettings voice providers', () => {
     getHermesConfigSchema.mockResolvedValue({
       fields: { 'voice.voice_chat_mode': { type: 'select', options: ['auto', 'gpt-live'] } }
     })
-    renderVoiceSettings()
+    const { container } = renderVoiceSettings()
     const ownerField = await waitFor(() => {
-      const field = document.getElementById('setting-field-voice.gpt_live.auth')
+      const field = container.querySelector('[id="setting-field-voice.gpt_live.auth"]')
       expect(field).toBeTruthy()
 
       return field!
