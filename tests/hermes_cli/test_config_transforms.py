@@ -196,3 +196,61 @@ def transform_config_load(config, *, context):
     assert first["profile"] == "alpha" and second["profile"] == "beta"
     assert first["home"] == str(alpha) and second["home"] == str(beta)
     assert first["token"] != second["token"]
+
+
+def test_retired_profile_releases_root_hooks_and_last_good_snapshot(transform_home, monkeypatch):
+    import shutil
+    import sys
+
+    import home_retirement
+    from hermes_cli.config_transforms.cache import (
+        _last_good_empty_mapping,
+        _record_last_good_empty_mapping,
+        capture_transform,
+    )
+
+    alpha = transform_home
+    beta = alpha.with_name("beta")
+    beta.mkdir()
+    (beta / "config.yaml").write_text("{}\n")
+    # The process serves both named homes from the default home, as a multiplexer does.
+    monkeypatch.setenv("HERMES_HOME", str(alpha.parent.parent))
+    directory = make_root_hook(alpha, '''
+import uuid
+from .helper import VERSION
+TOKEN = uuid.uuid4().hex
+CONFIG_TRANSFORM_WATCH_FILES = []
+
+def transform_config_load(config, *, context):
+    config["version"] = VERSION
+    config["token"] = TOKEN
+    return config
+''')
+    (directory / "helper.py").write_text("VERSION = 1\n")
+    raw = {"retained": "old profile input"}
+    snapshot = capture_transform(alpha / "config.yaml", raw, (), view="full", policy=())
+    _record_last_good_empty_mapping(alpha / "config.yaml", snapshot, transformed_empty_mapping=True)
+    first, _ = snapshot.candidate.apply(raw, "load")
+    other = ConfigTransformPass(beta, {})
+    other_first, _ = other.apply({}, "load")
+    module_name = snapshot.candidate.hooks.module.__name__
+    assert module_name in sys.modules and f"{module_name}.helper" in sys.modules
+    assert _last_good_empty_mapping(alpha / "config.yaml") is snapshot
+
+    home_retirement.retire(alpha)
+    assert home_retirement.release_idle() == 1
+    assert _last_good_empty_mapping(alpha / "config.yaml") is None
+    assert module_name not in sys.modules and f"{module_name}.helper" not in sys.modules
+    # Retirement of alpha must neither evict nor reload beta's live root-hook instance.
+    other_again, _ = ConfigTransformPass(beta, {}).apply({}, "load")
+    assert other_again == other_first
+
+    shutil.rmtree(alpha)
+    alpha.mkdir()
+    (alpha / "config.yaml").write_text("{}\n")
+    recreated = ConfigTransformPass(alpha, {"retained": "new profile input"})
+    current, _ = recreated.apply(recreated.raw_config, "load")
+    assert current["version"] == first["version"] == 1
+    assert current["token"] != first["token"]
+    assert current["retained"] == "new profile input"
+    home_retirement.release_idle()

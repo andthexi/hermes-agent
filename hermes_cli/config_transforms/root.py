@@ -17,6 +17,7 @@ from typing import Any, ContextManager, Literal
 
 from hermes_cli.home_layout import HomeLayout
 from hermes_constants import assert_named_profile_home_live
+from home_retirement import per_home
 from utils import file_cache_version
 
 from .errors import ConfigTransformError
@@ -75,8 +76,19 @@ class _RootHooks:
         return module
 
 
-_HOOKS: dict[str, _RootHooks] = {}
 _HOOKS_LOCK = threading.Lock()
+
+
+def _release_hooks(hooks: _RootHooks) -> None:
+    """Forget only this retired home's generated package, including its relative imports."""
+    with hooks.lock:
+        name = f"_hermes_root_config_transforms_{hooks.generation}"
+        for key in tuple(sys.modules):
+            if key == name or key.startswith(f"{name}."):
+                sys.modules.pop(key, None)
+
+
+_HOOKS: dict[str, _RootHooks] = per_home({}, _HOOKS_LOCK, _release_hooks)
 
 
 def _hooks(home: Path) -> _RootHooks:
@@ -94,7 +106,11 @@ def _watch_files(module: ModuleType) -> tuple[Path, ...] | None:
     if not isinstance(declared, list) or not all(isinstance(path, str) and path.strip() for path in declared):
         logger.warning("Root config transforms are uncached: CONFIG_TRANSFORM_WATCH_FILES must be a list of file paths")
         return None
-    directory = Path(module.__file__).parent
+    source = module.__file__
+    if source is None:
+        logger.warning("Root config transforms are uncached: the loaded package has no source path")
+        return None
+    directory = Path(source).parent
     paths = []
     try:
         for value in declared:
@@ -158,7 +174,9 @@ class ConfigTransformPass:
         """Resolve once per pass while the caller holds the owning execution boundary."""
         callbacks = self.__dict__.setdefault("_callbacks", {})
         if operation not in callbacks:
-            callbacks[operation] = getattr(self.hooks.module, f"transform_config_{operation}", _MISSING_CALLBACK)
+            hooks = self.hooks
+            assert hooks is not None
+            callbacks[operation] = getattr(hooks.module, f"transform_config_{operation}", _MISSING_CALLBACK)
         return callbacks[operation]
 
     def has_callbacks(self, operation: Literal["load", "save"]) -> bool:

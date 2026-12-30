@@ -2,119 +2,27 @@
 
 The summary request can take minutes. The input's row used to be written after it, so a process that died
 during the call lost what the user typed: neither the transcript nor the next turn's request had it.
+
+Everything else this file used to pin is covered by the zero-mock properties in
+``tests/agent/compaction/test_compaction_d6c_properties.py`` (group F). These two cases stay because a real
+SQLite store cannot commit a write and then raise from it (every trigger aborts inside the same transaction),
+so "the save committed but its acknowledgement was lost" needs a fault injected at the storage driver: making
+``session_persistence`` ignore an unacknowledged row id is caught here and nowhere else.
 """
 
 import sqlite3
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from agent.message_metadata import MESSAGE_UID
 from agent.turn_context import PreflightCompressionTimedOut
-from tests.agent.turn_input_saved_before_compaction_support import IMAGE, Killed, _reply, _saved
+from tests.agent.turn_input_saved_before_compaction_support import _reply, _saved
 from tests.fixtures.storage_read import transcript_rows
 
 pytest_plugins = ["tests.agent.turn_input_saved_before_compaction_support"]
 
 
-def test_input_survives_a_process_killed_during_the_summary(chat):
-    seen = []
-
-    def die(**_kw):
-        seen.append(_saved(chat, "LIVE ASK"))
-        raise Killed
-
-    with pytest.raises(Killed):
-        chat.turn("[voice] LIVE ASK", die, persist_user_message="LIVE ASK")
-
-    assert seen == [["LIVE ASK"]]
-    (row,) = [r for r in transcript_rows(chat.db, "sid") if r["content"] == "LIVE ASK"]
-    assert row["api_content"] == "[voice] LIVE ASK"
-    # The next turn sends it once, with nothing between it and the new input lost.
-    chat.turn("FOLLOW UP")
-    sent = str(chat.agent.client.chat.completions.create.call_args.kwargs["messages"])
-    assert sent.count("LIVE ASK") == 1 and sent.count("FOLLOW UP") == 1
-
-
-@pytest.mark.parametrize("content", ["LIVE ASK", [{"type": "text", "text": "LIVE ASK"}, IMAGE]], ids=["text", "image"])
-def test_completed_compaction_keeps_one_row_with_the_sent_context(chat, content):
-    with patch("hermes_cli.lifecycle.invoke_hook",
-               side_effect=lambda name, **_kw: [{"context": "PLUGIN"}] if name == "pre_llm_call" else []):
-        result = chat.turn(content)
-
-    sent = chat.agent.client.chat.completions.create.call_args.kwargs["messages"]
-    ask = next(m["content"] for m in reversed(sent) if m["role"] == "user")
-    assert str(sent).count("LIVE ASK") == 1 and "PLUGIN" in str(ask)
-    if isinstance(content, list):  # the fake model has no vision: the live row, not the wire, holds the part
-        assert any(IMAGE in m["content"] for m in result["messages"] if isinstance(m["content"], list))
-    rows = [r for r in transcript_rows(chat.db, chat.agent.session_id) if "LIVE ASK" in str(r["content"])]
-    assert len(rows) == 1
-    assert "PLUGIN" in str(rows[0]["api_content"] or rows[0]["content"])
-
-
-def test_refused_turn_leaves_no_row_and_a_retry_adds_one(chat):
-    def refuse(messages, _system, **_kw):
-        assert _saved(chat, "LIVE ASK") == ["LIVE ASK"]
-        raise PreflightCompressionTimedOut("too large; the provider call was not sent")
-
-    before = [r["id"] for r in transcript_rows(chat.db, "sid")]
-    staged = {"role": "user", "content": "LIVE ASK"}
-    chat.agent._pending_cli_user_message = staged
-    with patch.object(chat.agent, "_compress_context", refuse):
-        result = chat.turn("LIVE ASK")
-    assert result["turn_exit_reason"] == "context_compression_timeout"
-    assert "refused_turn_boundary_row_id" not in result
-    assert [r["id"] for r in transcript_rows(chat.db, "sid")] == before
-    assert chat.agent._pending_cli_user_message is staged and not staged.get("_db_persisted")
-
-    chat.turn("LIVE ASK")
-    assert len(_saved(chat, "LIVE ASK")) == 1
-
-
-def test_vetoed_prompt_is_never_written_as_typed(chat):
-    during_hook = []
-
-    def veto(name, **_kw):
-        if name != "pre_llm_call":
-            return []
-        during_hook.append(_saved(chat, "LIVE ASK"))
-        return [{"action": "block", "message": "no"}]
-
-    with patch("hermes_cli.lifecycle.invoke_hook", side_effect=veto):
-        chat.turn("LIVE ASK")
-    assert during_hook == [[]] and _saved(chat, "LIVE ASK") == []
-
-
-def test_worker_names_the_refused_row_for_its_owner():
-    """A managed worker's store has no row removal, so the owner needs the address."""
-    from agent.turn_context import _withdraw_refused_input
-
-    exc = PreflightCompressionTimedOut("x")
-    agent = SimpleNamespace(session_id="sid", persistence=None, _session_db=object(), _current_turn_staged={MESSAGE_UID: "u"},
-                            _input_saved_for_compaction=("sid", 7))
-    _withdraw_refused_input(agent, exc, None)
-    assert exc.unsent_row_id == 7
-
-
-def test_owner_drops_only_the_refused_row_of_a_managed_worker(chat):
-    import asyncio
-
-    from gateway.session_managed_worker import _finalize_managed_refusal
-    from tests.fixtures.storage_seed import seed_messages
-
-    before = [r["id"] for r in transcript_rows(chat.db, "sid")]
-    seed_messages(chat.db, "sid", {"role": "user", "content": "LIVE ASK"})
-    row_id = transcript_rows(chat.db, "sid")[-1]["id"]
-    owner = SimpleNamespace(persistence=chat.db)
-    accepted = {"turn_exit_reason": "context_compression_timeout"}
-    asyncio.run(_finalize_managed_refusal(owner, "sid", accepted))  # nothing was saved early: nothing to drop
-    assert _saved(chat, "LIVE ASK") == ["LIVE ASK"]
-    asyncio.run(_finalize_managed_refusal(owner, "sid", {**accepted, "refused_turn_boundary_row_id": row_id}))
-    assert [r["id"] for r in transcript_rows(chat.db, "sid")] == before
-
-
-@pytest.mark.parametrize("fault", ["rejected", "ack_lost", "ack_lost_unreadable"])
+@pytest.mark.parametrize("fault", ["ack_lost", "ack_lost_unreadable"])
 def test_failed_first_save_is_never_summarized_unsaved_nor_written_twice(chat, fault):
     """A save that raised may have committed. The turn's context is injected afterwards, so a blind retry no
     longer matches the stored row: the outcome is read back first, and nothing is summarized until it is known."""

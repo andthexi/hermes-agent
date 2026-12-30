@@ -3,13 +3,12 @@ in a specific context (local, Docker, SSH, Modal direct/Nous-managed, Daytona, V
 plugin backends register through ``agent.terminal_env_registry``). ``terminal_tool._create_environment``
 selects the backend from TERMINAL_ENV.
 
-BaseEnvironment is lazy: config hooks import terminal_scope while tools.results is initializing;
-loading execution/output code here would import its not-yet-defined truncation helpers again.
-"""
+``BaseEnvironment`` and ``environment`` are resolved on first use (PEP 562): config hooks import
+``terminal_scope`` while ``tools.results`` is initializing, and importing the environment stack here
+would both create a cold import cycle and load execution helpers for light modules."""
 
-from __future__ import annotations
-
-from typing import TYPE_CHECKING
+import importlib
+from typing import TYPE_CHECKING, Any
 
 from hermes_agent.compat.loaded_modules import rebind_loaded_modules
 
@@ -21,10 +20,10 @@ rebind_loaded_modules(__name__)
 __all__ = ["BaseEnvironment"]
 
 
-def __getattr__(name: str) -> type[BaseEnvironment]:
-    if name != "BaseEnvironment":
+def __getattr__(name: str) -> Any:
+    if name not in ("BaseEnvironment", "environment"):
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from terminal_backends.environment import BaseEnvironment  # health: allow PLC0415 -- cold config-hook import cycle
-
-    globals()[name] = BaseEnvironment
-    return BaseEnvironment
+    module = importlib.import_module("terminal_backends.environment")
+    value = module if name == "environment" else module.BaseEnvironment
+    globals()[name] = value
+    return value

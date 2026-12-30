@@ -3,7 +3,9 @@ import {
   type ModelOptionProvider,
   type ModelOptionsResult,
 } from "@hermes/shared";
+import type { MemoryProviderInfo } from "./memory-provider-setup";
 import { createDashboardSessionMutations } from "./session-mutations";
+import { createConfigApi } from "./api-config";
 import { createConditionalGet, HTTP_NOT_MODIFIED } from "./api-conditional";
 import {
   appendProfileParam,
@@ -566,13 +568,7 @@ export const api = {
     fetchJSON<ModelsAnalyticsResponse>(
       appendProfileParam(`/api/analytics/models?days=${days}`, profile),
     ),
-  getConfigSource: (profile = getManagementProfile()) =>
-    fetchJSON<Record<string, unknown>>(appendProfileParam("/api/config?raw_source=true", profile)),
-  getConfig: (profile = getManagementProfile()) =>
-    fetchJSON<Record<string, unknown>>(appendProfileParam("/api/config", profile)),
-  getDefaults: () => fetchJSON<Record<string, unknown>>("/api/config/defaults"),
-  getSchema: (profile = getManagementProfile()) =>
-    fetchJSON<{ fields: Record<string, unknown>; category_order: string[] }>(appendProfileParam("/api/config/schema", profile)),
+  ...createConfigApi(fetchJSON, appendProfileParam, getManagementProfile),
   getModelInfo: (profile = getManagementProfile()) =>
     fetchJSON<ModelInfoResponse>(appendProfileParam("/api/model/info", profile)),
   getModelOptions: (
@@ -625,22 +621,6 @@ export const api = {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(answer),
-    }),
-  saveConfig: (config: Record<string, unknown>, profile = getManagementProfile()) =>
-    fetchJSON<{ ok: boolean }>(appendProfileParam("/api/config", profile), {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ config }),
-    }),
-  getConfigRaw: (profile = getManagementProfile()) =>
-    fetchJSON<{ yaml: string; path?: string }>(
-      appendProfileParam("/api/config/raw", profile),
-    ),
-  saveConfigRaw: (yaml_text: string, profile = getManagementProfile()) =>
-    fetchJSON<{ ok: boolean }>(appendProfileParam("/api/config/raw", profile), {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ yaml_text }),
     }),
   getEnvVars: () => fetchJSON<Record<string, EnvVarInfo>>("/api/env"),
   setEnvVar: (key: string, value: string) =>
@@ -1642,15 +1622,6 @@ export interface CredentialPoolEntry {
 export interface CredentialPoolProvider {
   provider: string;
   entries: CredentialPoolEntry[];
-}
-
-export interface MemoryProviderInfo {
-  name: string;
-  description: string;
-  available: boolean;
-  configured: boolean;
-  status: "ready" | "needs_config" | "unavailable" | "missing";
-  setup?: MemoryProviderSetupInfo;
 }
 
 export interface MemoryStatus {

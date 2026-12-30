@@ -28,11 +28,12 @@ from hermes_cli.dotenv_parser import (
     parse_dotenv_file as _parse_dotenv_file,
     resolve_dotenv_assignments as _resolve_dotenv_assignments,
 )
+from home_retirement import on_retire
 from hermes_constants import hermes_home_key, is_launch_only_env_key
 from hermes_cli.left_core_migration import profile_env_names
 from pm.environments import remember_inherited_path
 from utils import atomic_replace, mkstemp_beside
-from hermes_cli.config_env_refs import refs_read_from
+from hermes_cli.config_env_refs import process_env_key, refs_read_from
 from hermes_cli.profile_env import global_env_snapshot, is_global_env, is_process_home, load_env_file
 
 logger = logging.getLogger(__name__)
@@ -236,6 +237,12 @@ def managed_dotenv_keys() -> frozenset[str]:
     return frozenset(_MANAGED_DOTENV_KEYS)
 
 
+def pinned_env_keys() -> frozenset[str]:
+    """:func:`managed_dotenv_keys` as ``os.environ`` spells them: what a later read of the user's ``.env``
+    must leave alone. The value startup published stays, since a managed change applies at the next start."""
+    return frozenset(map(process_env_key, managed_dotenv_keys()))
+
+
 def env_provenance() -> dict[str, list[str]]:
     """Names only: which keys in ``os.environ`` this process's sources, dotenvs and managed ``.env`` put
     there. A fresh interpreter handed this environ inherits the values but not where they came from, so
@@ -288,12 +295,8 @@ def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, 
     # Loop-side callers (sender authorization, dashboard handlers) land here on every request. A home
     # already loaded must never wait, and a pull holds only ITS home's lock: one profile's slow vault
     # fetch never stalls another profile's scope (#152902).
-    try:
-        cfg = _load_secrets_config(home)
-    except Exception as exc:
-        from hermes_cli.config_transforms import ConfigTransformError
-        if isinstance(exc, ConfigTransformError):
-            raise
+    cfg = _load_secrets_config_fail_closed(home)
+    if cfg is None:
         return {}
     signature = _secret_config_signature(cfg)
     if _secret_config_cached(home_key, cfg, signature):
@@ -343,12 +346,8 @@ def _hydrate_profile_secret_sources(home: Path, home_key: str):
     Returns ``_STALE`` when a reset landed during the attempt (nothing of it is recorded)."""
     with _SECRET_SOURCE_RECORD_LOCK:
         generation = _generation(home_key)
-    try:
-        cfg = _load_secrets_config(home)
-    except Exception as exc:
-        from hermes_cli.config_transforms import ConfigTransformError
-        if isinstance(exc, ConfigTransformError):
-            raise
+    cfg = _load_secrets_config_fail_closed(home)
+    if cfg is None:
         return {}
     signature = _secret_config_signature(cfg)
     if _secret_config_cached(home_key, cfg, signature):
@@ -470,6 +469,9 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
         _SECRET_SOURCE_APPLIED_SIGNATURES_BY_HOME.pop(home_key, None)
         _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
         _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
+
+
+on_retire(reset_secret_source_cache)
 
 
 def format_secret_source_suffix(env_var: str) -> str:
@@ -781,14 +783,16 @@ def _load_dotenv_with_fallback(
 
     ``load_pass`` groups the layered files of one ``load_hermes_dotenv`` call: within a pass a later layer
     (project, managed) still sees the earlier layer's output, as it always did; only OTHER passes' output
-    is peeled. A bare call (``hermes send``'s direct reload) is its own pass."""
+    is peeled. A bare call (``hermes send``'s direct reload) is its own pass, with no managed layer after
+    it: it leaves the names the managed ``.env`` pinned at startup alone."""
     assignments = _parse_dotenv_file(path)
+    pinned = pinned_env_keys() if load_pass is None else frozenset()
     with _DOTENV_LOCK:
         if load_pass is None:
             load_pass = next(_DOTENV_PASSES)
         resolved = _resolve_dotenv_assignments(assignments, _dotenv_lookup_env(load_pass), override=override)
         for name, value in resolved.items():
-            if value is None or (not override and name in os.environ):
+            if value is None or (not override and name in os.environ) or process_env_key(name) in pinned:
                 continue
             if is_launch_only_env_key(name):
                 _warn_launch_only_key(f"dotenv {path}", name)
@@ -812,7 +816,8 @@ def _load_dotenv_with_fallback(
     # Launch-only keys are recorded nowhere: they were never published, so a leftover file entry must
     # not strip the launch value from a routed child either (#135200).
     (_MANAGED_DOTENV_KEYS if managed else _LOADED_DOTENV_KEYS).update(
-        name for name, _value in assignments if not is_launch_only_env_key(name))
+        name for name, value in assignments
+        if not is_launch_only_env_key(name) and (value is not None or not managed))  # a bare name pins nothing
     _sanitize_loaded_credentials()  # httpx encodes headers as ASCII
 
 
@@ -833,12 +838,23 @@ def bridge_config_scalars(cfg: dict, target) -> None:
     """Copy top-level ``config.yaml`` scalars into ``target`` (env or scope mapping) where unset.
 
     Launch-only keys are refused like a ``.env`` entry: config.yaml is user-writable, so a
-    ``HERMES_MANAGED_DIR:`` line there must not repoint the managed scope (#135200, #144685)."""
+    ``HERMES_MANAGED_DIR:`` line there must not repoint the managed scope (#135200, #144685).
+    The backend selector is refused too: the backend is what serves config, so a value it served
+    must not replace it (D11), and a file deployment switched to another backend mid-process
+    stops reading the managed config.yaml. So are the names the selected backend protects: they
+    decide where it asks for config and which credential it sends there."""
+    from hermes_cli.config_backend import BACKEND_ENV, get_config_backend
+
+    protected = get_config_backend().protected_env_names() | {BACKEND_ENV}
     for name, value in cfg.items():
         if not isinstance(value, (str, int, float, bool)) or name in target:
             continue
         if is_launch_only_env_key(name):
             _warn_launch_only_key("config.yaml", name)
+            continue
+        if name.upper() in protected:
+            logger.warning("config.yaml: ignoring %s — only the environment or a .env may set how the "
+                           "config backend is selected and reached", name)
             continue
         target[name] = str(value)
 
@@ -1250,6 +1266,9 @@ def _reapply_terminal_config_bridge(home_path: Path, env: dict[str, str] | None 
         pass
     if env is not None and cwd is not None:
         env["TERMINAL_CWD"] = cwd
+    if env is not None:  # reload_env's staged copy of os.environ: a session's claimed folder still wins
+        from hermes_cli.terminal_env import reapply_session_cwd_claim
+        reapply_session_cwd_claim(env, staged_process_env=True)
 
 
 def _apply_managed_env(*, load_pass: int | None = None) -> None:
@@ -1415,18 +1434,26 @@ def _secret_config_signature(config: dict) -> str:
                                      default=str).encode()).hexdigest()
 
 
+def _load_secrets_config_fail_closed(home_path: Path) -> dict | None:
+    from hermes_cli.config_transforms import ConfigTransformError
+
+    try:
+        return _load_secrets_config(home_path)
+    except ConfigTransformError:
+        raise
+    except Exception:
+        logger.debug("Secret config load failed; skipping external source bootstrap", exc_info=True)
+        return None
+
+
 def _apply_external_secret_sources(home_path: Path) -> None:
     """Pull secrets from every enabled external source into env — AFTER dotenv (sources need .env bootstrap
     tokens), BEFORE Hermes reads credentials; failures never block startup. Precedence/conflicts/provenance
     live in ``registry.apply_all``; this wrapper owns the once-per-home guard, the post-apply ASCII sweep,
     the ``_SECRET_SOURCES`` map and status lines."""
     home_key = hermes_home_key(home_path)
-    try:
-        cfg = _load_secrets_config(home_path)
-    except Exception as exc:
-        from hermes_cli.config_transforms import ConfigTransformError
-        if isinstance(exc, ConfigTransformError):
-            raise
+    cfg = _load_secrets_config_fail_closed(home_path)
+    if cfg is None:
         return
     signature = _secret_config_signature(cfg)
     if _secret_config_cached(home_key, cfg, signature):

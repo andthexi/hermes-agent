@@ -73,6 +73,33 @@ describe("api.getModelOptions", () => {
 });
 
 describe("management profile scope", () => {
+  it("preserves the config API routes, payloads, and selected profile", async () => {
+    vi.stubGlobal("window", {});
+    const fetchMock = jsonFetchMock();
+    vi.stubGlobal("fetch", fetchMock);
+    setManagementProfile("worker");
+
+    await api.getConfig();
+    await api.getConfigSource();
+    await api.getDefaults();
+    await api.getSchema();
+    await api.saveConfig({ probe: "value" });
+    await api.getConfigRaw();
+    await api.saveConfigRaw("probe: value\n");
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "/api/config?profile=worker",
+      "/api/config?raw_source=true&profile=worker",
+      "/api/config/defaults?profile=worker",
+      "/api/config/schema?profile=worker",
+      "/api/config?profile=worker",
+      "/api/config/raw?profile=worker",
+      "/api/config/raw?profile=worker",
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[4][1]?.body))).toEqual({ config: { probe: "value" } });
+    expect(JSON.parse(String(fetchMock.mock.calls[6][1]?.body))).toEqual({ yaml_text: "probe: value\n" });
+  });
+
   it("sends explicit WhatsApp re-pair consent to the selected profile", async () => {
     const fetchMock = jsonFetchMock({ pairing_id: "fresh", status: "starting" });
     vi.stubGlobal("fetch", fetchMock);

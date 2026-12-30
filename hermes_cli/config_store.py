@@ -106,7 +106,7 @@ def _finalize_root_load(target_path: Path, snapshot: TransformSnapshot | None, c
 
 def _merge_user_config_into(
     target_path: Path, path_key: str, config: dict[str, Any], write_backup: bool, *,
-    user_sig: tuple[Any, ...], cache_sig: tuple[Any, ...], policy: tuple[Any, ...], backup: bool = True,
+    user_sig: tuple[Any, ...], cache_sig: tuple[Any, ...] | None, policy: tuple[Any, ...], backup: bool = True,
     stable_version: tuple[Any, ...] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], TransformSnapshot, bool]:
     from hermes_cli import config as _config
@@ -139,6 +139,49 @@ def _merge_user_config_into(
         from hermes_cli.config_backups import backup_config
         backup_config(target_path, "good")
     return config, original_user_config, snapshot, isinstance(loaded_doc, dict) and not original_user_config and transformed
+
+
+def _merge_managed_overlay(expanded: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+    """Apply the managed-scope overlay; returns ``(merged, managed_config_or_falsy)``.
+    Managed wins at the leaf and is applied AFTER user expansion so a user ``${VAR}`` cannot shadow
+    a managed literal: managed values expand only against the process environment. This
+    deliberately inverts the usual env-over-config precedence for the keys the managed layer pins
+    (docs/design/managed-scope.md §4.1)."""
+    from hermes_cli import config
+
+    managed_config = config.managed_scope.load_managed_config()
+    if not managed_config:
+        return expanded, managed_config
+    # The same bare-model rule as managed_scope.apply_managed_overlay.
+    expanded, managed_normalized = config.managed_scope.promote_bare_models(
+        expanded, config._normalize_root_model_keys(managed_config))
+    return config._deep_merge(expanded, config.expand_config_refs(managed_normalized)), managed_config
+
+
+def _load_config_cache_hit(path_key: str, cache_sig: Any, *, policy: tuple[Any, ...]) -> Optional[dict[str, Any]]:
+    """Cached expanded config for ``path_key`` when ``cache_sig`` and every referenced ``${VAR}``
+    still match, else ``None`` (shared by the lock-free fast path and locked re-check)."""
+    from hermes_cli import config
+    from hermes_cli.config_read_errors import FailedConfigRead
+
+    payload = config.versioned_cache_entry(config._LOAD_CONFIG_CACHE, path_key, cache_sig)
+    if payload is None:
+        return None
+    hit = payload[0]
+    if isinstance(hit, FailedConfigRead) and isinstance(hit.read_error, OSError):
+        # A read error (EMFILE/EIO/sharing violation) can clear without touching the file's
+        # signature: serve the fallback only while the file still cannot be read.
+        try:
+            config.probe_config_readable(path_key)
+        except OSError:
+            return hit
+        return None
+    env_snapshot = payload[1] if len(payload) > 1 else {}
+    if not isinstance(hit, FailedConfigRead) and not path_key.endswith("\0ignored"):
+        from hermes_cli.config_transforms.cache import cached_transform_current
+        if not cached_transform_current(payload, Path(path_key), "merged", policy):
+            return None
+    return hit if config.env_snapshot_current(env_snapshot) else None
 
 
 def _evict_caches(path_key: Optional[str], *, keep_lkg: bool = False) -> None:
@@ -273,6 +316,20 @@ def check_key_write_locks(
                     f"Cannot {action} '{key}': it is locked by the {level} level of Remote Config "
                     "and cannot be changed from this agent.",
                 )
+
+
+def locked_config_keys(home: Path, keys: Iterable[str]) -> list[str]:
+    """The *keys* a whole-config save cannot change here, so a client can show them locked instead of
+    offering an edit ``save_config`` skips: every key on a package-managed install, else the ones an
+    administrator pins or Remote Config locks."""
+    from hermes_cli import managed_scope
+    from hermes_cli.config import is_managed
+    from hermes_cli.config_backend import get_config_backend
+
+    if is_managed():
+        return sorted(keys)
+    backend = get_config_backend()
+    return sorted(managed_scope.managed_config_keys() | {key for key in keys if backend.locked(home, key)})
 
 
 _CONFIG_SCALARS = frozenset({str, int, float, bool, type(None)})

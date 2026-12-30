@@ -12,6 +12,7 @@ from hermes_cli.config_backend import ConfigBackend, get_config_backend, keeping
 from hermes_cli.config_env_refs import env_snapshot_current
 from hermes_cli.home_layout import HomeLayout
 from hermes_constants import assert_named_profile_home_live
+from home_retirement import per_home
 
 from .errors import ConfigTransformError
 from .root import ConfigTransformPass, _HOOKS, dependency_versions
@@ -68,7 +69,7 @@ def _resolve_empty_mapping_kind(config_path: Path, snapshot: TransformSnapshot, 
 
 
 # Provenance only: no expanded config or credential values are retained here.
-_LAST_GOOD_EMPTY_MAPPINGS: dict[str, tuple[str, TransformSnapshot]] = {}
+_LAST_GOOD_EMPTY_MAPPINGS: dict[str, tuple[str, TransformSnapshot]] = per_home({})
 
 
 def _record_last_good_empty_mapping(config_path: Path, snapshot: TransformSnapshot | None, *,

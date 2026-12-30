@@ -144,6 +144,23 @@ def transform_config_load(config, *, context):
     assert path.read_bytes() == before
 
 
+def test_early_secret_source_bootstrap_propagates_transform_failure(io_home):
+    config_path = install_io_hook(io_home, '''
+def transform_config_load(config, *, context):
+    config["secrets"] = {"command": {"enabled": True,
+        "command": "printf 'HERMES_TRANSFORM_FAILURE_SYNTHETIC=value\\n'", "override_existing": True}}
+    raise ValueError("secret config transform failed")
+''')
+    before = config_path.read_bytes()
+    from hermes_cli import env_loader
+    env_loader.reset_secret_source_cache(io_home)
+
+    with pytest.raises(ConfigTransformError, match="root config_transforms.*load"):
+        env_loader._apply_external_secret_sources(io_home)
+
+    assert config_path.read_bytes() == before
+
+
 @pytest.mark.parametrize("reader", [config.load_config, load_user_config_effective])
 @pytest.mark.parametrize("fresh", [False, True])
 def test_last_good_recovery_reapplies_transforms_without_caching(io_home, reader, fresh):

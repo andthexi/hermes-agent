@@ -7,15 +7,60 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import type * as ConfigApi from '@/api/config'
 import { I18nProvider } from '@/i18n'
+import { $shellChoice } from '@/store/shell-variant'
+import { stubMenuDomApis } from '@/test/jsdom'
 
 import type { ConfigSettings as ConfigSettingsType } from './config-settings'
 
-vi.mock('./live-voice-access', () => ({
-  LiveVoiceAccess: ({ onAuthChange, profile }: { onAuthChange: (key: string, value: string) => void; profile?: string }) => (
-    <button data-testid="live-auth-choice" onClick={() => onAuthChange('voice.gpt_live.auth', 'api_key')}>
-      {profile}
-    </button>
-  )
+vi.mock('@/lib/voice-live', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  fetchVoiceLiveStatus: vi.fn(async () => ({
+    available: false,
+    engines: {
+      'elevenlabs-live': {
+        auth: 'api_key',
+        available: false,
+        credentials: { apiKey: false, nous: false, subscription: false },
+        model: '',
+        reason: null,
+        source: null,
+        voice: ''
+      },
+      'gemini-live': {
+        auth: 'api_key',
+        available: false,
+        credentials: { apiKey: false, nous: false, subscription: false },
+        model: '',
+        reason: null,
+        source: null,
+        voice: ''
+      },
+      'gpt-live': {
+        auth: 'auto',
+        available: false,
+        credentials: { apiKey: false, nous: false, subscription: false },
+        model: '',
+        reason: null,
+        source: null,
+        voice: ''
+      },
+      'grok-live': {
+        auth: 'api_key',
+        available: false,
+        credentials: { apiKey: false, nous: false, subscription: false },
+        model: '',
+        reason: null,
+        source: null,
+        voice: ''
+      }
+    },
+    greeting: false,
+    mode: 'chained',
+    model: '',
+    reason: null,
+    selected: 'auto',
+    voice: ''
+  }))
 }))
 
 // Settings > Voice provider pickers: the TTS options from the backend schema and the STT picker
@@ -52,7 +97,8 @@ vi.mock('@/store/settings-scope', () => ({
   $settingsScopeProfile: atom<string>('default')
 }))
 
-vi.mock('@/store/projects', () => ({
+vi.mock('@/store/projects', async importOriginal => ({
+  ...(await importOriginal<object>()),
   $worktreeRefreshToken: atom(0),
   repoDiscoveryPolicyFromConfig: (config: { checkpoints?: unknown }) => ({ checkpoints: config.checkpoints }),
   repoDiscoveryPolicySignature: (policy: unknown) => JSON.stringify(policy),
@@ -66,6 +112,8 @@ beforeAll(async () => {
 }, 60_000)
 
 beforeEach(() => {
+  stubMenuDomApis()
+  $shellChoice.set(true)
   getHermesConfigSchema.mockResolvedValue({ fields: {} })
   saveHermesConfig.mockResolvedValue({ ok: true })
   getToolsetConfig.mockRejectedValue(new Error('no toolset config'))
@@ -73,6 +121,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   vi.clearAllMocks()
 })
 
@@ -119,7 +168,16 @@ describe('ConfigSettings voice providers', () => {
       fields: { 'voice.voice_chat_mode': { type: 'select', options: ['auto', 'gpt-live'] } }
     })
     renderVoiceSettings()
-    fireEvent.click(await screen.findByTestId('live-auth-choice'))
+    const ownerField = await waitFor(() => {
+      const field = document.getElementById('setting-field-voice.gpt_live.auth')
+      expect(field).toBeTruthy()
+
+      return field!
+    })
+    const choice = ownerField.querySelector('[role="combobox"]')
+    expect(choice).toBeTruthy()
+    fireEvent.click(choice!)
+    fireEvent.click(await screen.findByRole('option', { name: 'OpenAI API key only' }))
     await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith(
       { voice: { gpt_live: { auth: 'api_key' } } }, 'default'
     ))
