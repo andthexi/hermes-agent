@@ -17,11 +17,8 @@ pytest_plugins = ["tests.agent.turn_input_saved_before_compaction_support"]
 
 @pytest.mark.parametrize("passes", [1, 2, 3])
 @pytest.mark.parametrize("arrives", ["during_summary", "before_lease"])
-@pytest.mark.parametrize("chat", [False], indirect=True, ids=["rotate"])
 def test_delivery_mirrored_during_compaction_reaches_the_live_chat_unsent(chat, monkeypatch, arrives, passes):
-    """The early-save mark names a row of the session it was written in. Counted against a later pass's child it
-    hid a cron delivery mirrored into the chat meanwhile: neither summarized nor carried, it stayed behind in a
-    closed session."""
+    """A delivery arriving around a summary stays once and unsent in the stable session."""
     from gateway.mirror import mirror_to_session
     from persistence_assembly import open_persistence, profile_scope
 
@@ -55,7 +52,7 @@ def test_delivery_mirrored_during_compaction_reaches_the_live_chat_unsent(chat, 
         chat.turn("LIVE ASK", summary)
 
     assert len(summaries) == passes
-    assert len({"sid", *sessions}) == passes + 1
+    assert set(sessions) == {"sid"}
     fresh = open_persistence(profile_scope(home=chat.path.parent))
     try:
         rows = [r for r in transcript_rows(fresh, agent.session_id) if r["role"] == "user"]
@@ -78,7 +75,7 @@ def test_delivery_that_landed_before_the_early_save_stays_in_the_live_chat(chat,
     drops it. The held list never had it: every row the turn did not read must stay, once and unsent."""
     from persistence_assembly import open_persistence, profile_scope
 
-    agent, sessions, summaries, in_place = chat.agent, [], [], chat.agent.compression_in_place
+    agent, sessions, summaries = chat.agent, [], []
     uids, hook, compress = _mirror_around_the_save(chat, monkeypatch, before, after)
 
     def one_pass(*args, **kw):
@@ -100,9 +97,7 @@ def test_delivery_that_landed_before_the_early_save_stays_in_the_live_chat(chat,
         result = chat.turn([{"type": "text", "text": "LIVE ASK"}, IMAGE], summary)
 
     assert len(summaries) == passes
-    # Only the pass that met the unread rows commits in place; a rotating chat rotates again after it.
-    assert len({"sid", *sessions}) == (1 if in_place else passes)
-    assert agent.compression_in_place is in_place
+    assert set(sessions) == {"sid"}  # every pass compacts in place
     fresh = open_persistence(profile_scope(home=chat.path.parent))
     try:
         rows = transcript_rows(fresh, agent.session_id)

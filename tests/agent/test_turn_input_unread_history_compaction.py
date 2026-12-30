@@ -91,14 +91,17 @@ def test_history_without_row_names_compacts_as_before(chat):
                for r in transcript_rows(chat.db, chat.agent.session_id)) == 1
 
 
-@pytest.mark.parametrize("chat", [False], indirect=True, ids=["rotate"])
-def test_turn_another_surface_finished_before_the_early_save_is_still_read(chat, monkeypatch):
-    """Unlike a one-way delivery, an exchange belongs before the new input, so the rotation adopts it."""
+def test_completed_exchange_loaded_before_the_turn_stays_ordered(chat, monkeypatch):
+    """An exchange loaded by the turn stays ordered before its new input in the stable session.
+
+    The old rotation/adoption-only test injected this exchange after history was loaded.
+    Upstream retired that mode; retain the generic ordering and single-copy assertions here.
+    """
     _uids, hook, compress = _mirror_around_the_save(chat, monkeypatch, ["user", "assistant"])
-    with patch("hermes_cli.lifecycle.invoke_hook", side_effect=hook), \
-            patch.object(chat.agent, "_compress_context", compress):
+    hook("pre_llm_call")  # mirror before chat.turn reloads the history
+    with patch.object(chat.agent, "_compress_context", compress):
         chat.turn("LIVE ASK")
-    assert chat.agent.session_id != "sid"
+    assert chat.agent.session_id == "sid"
     rows = [str(r["content"]) for r in transcript_rows(chat.db, chat.agent.session_id)]
     order = [next(i for i, c in enumerate(rows) if text in c) for text in ("BRIEF 0", "BRIEF 1", "LIVE ASK")]
     assert order == sorted(order) and sum("LIVE ASK" in c for c in rows) == 1

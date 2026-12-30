@@ -69,7 +69,7 @@ def test_refused_turn_leaves_no_row_and_a_retry_adds_one(chat):
     assert chat.agent._pending_cli_user_message is staged and not staged.get("_db_persisted")
 
     chat.turn("LIVE ASK")
-    assert len(_saved(chat, "LIVE ASK")) == (1 if chat.agent.compression_in_place else 2)  # parent and child
+    assert len(_saved(chat, "LIVE ASK")) == 1
 
 
 def test_vetoed_prompt_is_never_written_as_typed(chat):
@@ -97,7 +97,6 @@ def test_worker_names_the_refused_row_for_its_owner():
     assert exc.unsent_row_id == 7
 
 
-@pytest.mark.parametrize("chat", [True], indirect=True)
 def test_owner_drops_only_the_refused_row_of_a_managed_worker(chat):
     import asyncio
 
@@ -150,7 +149,6 @@ def test_failed_first_save_is_never_summarized_unsaved_nor_written_twice(chat, f
     assert len(rows) == 1 and "PLUGIN" in rows[0]["api_content"]
 
 
-@pytest.mark.parametrize("chat", [True], indirect=True)
 def test_turn_start_does_not_compact_an_input_that_stays_unsaved(chat):
     messages, real = type(chat.db.messages), type(chat.db.messages).append_batch
 
@@ -165,7 +163,6 @@ def test_turn_start_does_not_compact_an_input_that_stays_unsaved(chat):
     assert "turn_start_threshold" not in [c.kwargs["trigger"] for c in compress.call_args_list]
 
 
-@pytest.mark.parametrize("chat", [True], indirect=True)
 def test_refusal_after_a_committed_pass_keeps_the_input_marked_saved(chat):
     """The pass replaced the row, so nothing is withdrawn; unmarking the staged input would let the CLI's
     close-time flush write a second copy."""

@@ -27,8 +27,8 @@ def _reply(content, prompt_tokens=5_000):
         choices=[SimpleNamespace(message=message, finish_reason="stop")], model="test/model", usage=usage)
 
 
-@pytest.fixture(params=[True, False], ids=["in_place", "rotate"])
-def chat(request, tmp_path, monkeypatch):
+@pytest.fixture
+def chat(tmp_path, monkeypatch):
     """A chat whose last answer reported usage over the threshold, so its next turn compacts first."""
     from persistence_assembly import open_persistence, profile_scope
     from run_agent import AIAgent
@@ -40,7 +40,6 @@ def chat(request, tmp_path, monkeypatch):
         agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1", model="test/model",
                         quiet_mode=True, persistence=db, session_id="sid", skip_context_files=True, skip_memory=True)
     agent.client, agent.tool_delay, agent.save_trajectories = MagicMock(), 0, False
-    agent.compression_in_place = request.param
     agent.context_compressor.prepared_compaction = None  # the summary is asked for at turn start, not ahead of it
 
     def turn(text, summary=None, tokens=5_000, **kwargs):
