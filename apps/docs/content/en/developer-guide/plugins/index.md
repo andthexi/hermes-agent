@@ -2579,6 +2579,11 @@ listens for the event frame of type `plugin.<plugin_id>.pane.changed`:
   with error `4001`, reason `plugin_rpc_failed`, and the exception text in `error.data.detail`. The call
   holds that client's request lane until it returns, so keep it short: start long work in a thread and
   report through `emit_to_session`.
+- **Profile routing is gateway metadata.** A nonempty `profile` selector on a shared socket is resolved
+  and authorized by the gateway, then removed before the plugin handler is called. Other params,
+  including `session_id`, are preserved; the authorized session id is also passed as a keyword argument.
+  This keeps the application payload the same on dedicated and shared sockets. Validate your own params
+  normally; do not add the routing selector to your application's schema.
 - **Unload removes the methods.** Once the plugin is disabled or removed, its methods answer `-32601`
   like any unknown method.
 - **Session events go to that session's viewers only**, on its event stream: clients attached now, and a

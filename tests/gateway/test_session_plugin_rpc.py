@@ -2,6 +2,7 @@
 import asyncio
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
 import threading
 from types import SimpleNamespace
 
@@ -53,6 +54,23 @@ class _ChartModel(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+_PROFILE_PLUGIN = '''
+def register(ctx):
+    calls = []
+    marker = ctx.get_config("marker")
+
+    def echo(params, *, session_id, **kwargs):
+        calls.append(dict(params))
+        unknown = sorted(set(params) - {"n", "session_id"})
+        if unknown:
+            return {"error": "unexpected_fields", "fields": unknown}
+        return {"payload": params, "session_id": session_id, "marker": marker}
+
+    ctx.register_rpc("echo", echo)
+    ctx.register_rpc("calls", lambda params, **kwargs: list(calls))
+'''
 
 
 async def _answer(event):
@@ -136,6 +154,94 @@ async def test_plugin_method_is_gated_like_a_session_verb_and_leaves_with_its_pl
     finally:
         await owner.close()
         await reader.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('isolation', ['in_process', pytest.param('host', marks=pytest.mark.platforms('posix'))])
+async def test_plugin_profile_selector_routes_without_changing_the_handler_payload(tmp_path, monkeypatch, isolation):
+    from gateway.run_runtime import initialize_gateway_runtime
+    from gateway.runtime_ownership import process_ownership
+    from gateway.session_authorities import authority_for_profile_id, owner_scope
+    from gateway.session_controls import AuthorityConnection
+    from hermes_cli.plugins import shutdown_plugin_host_for_home
+    from persistence_assembly import close_stores_under
+    from tests.gateway.test_session_authorities_multiplex import _reserve_homes, _runner
+    from tests.gateway.test_ticket_profile_scope import _Transport
+
+    root, homes = _reserve_homes(tmp_path, monkeypatch, names=('beta',))
+    for name, home in homes:
+        plugin = home / 'plugins' / 'payload-probe'
+        plugin.mkdir(parents=True)
+        (plugin / 'plugin.yaml').write_text(yaml.safe_dump({'name': 'payload-probe', 'version': '0.1.0'}))
+        (plugin / '__init__.py').write_text(_PROFILE_PLUGIN)
+        (home / 'config.yaml').write_text(yaml.safe_dump({'plugins': {
+            'enabled': ['payload-probe'], 'isolation': isolation,
+            'entries': {'payload-probe': {'settings': {'marker': name}}}}}))
+    process_ownership.reserve([home for _, home in homes])
+    connections, runner = [], None
+    try:
+        runner = _runner(root, homes)
+        await initialize_gateway_runtime(runner)
+        tickets = runner.session_ticket_store
+
+        def connect(home, *, scope='profile', read_only=False):
+            ticket = tickets.mint(profile_id=str(home.resolve()), subject='uid:owner', purpose='interactive', scope=scope)
+            grant = tickets.redeem(ticket, profile_id=None, purpose='interactive')
+            authority = authority_for_profile_id(runner, grant['profile_id'])
+            identity = {'user_id': grant['subject'], 'provider': 'local', 'profile_id': grant['profile_id'],
+                        'instance_id': grant['instance_id'], 'native_bootstrap': True,
+                        'capabilities': ['session:read'] if read_only else grant['capabilities'],
+                        'profile_scope': grant['scope']}
+            with owner_scope(authority):
+                connection = AuthorityConnection(authority, _Transport(), identity, operator=True)
+            connections.append(connection)
+            return connection
+
+        async def call(connection, operation='echo', **params):
+            with owner_scope(connection.authority):
+                return await connection.dispatch({'id': 1, 'method': f'plugin.payload-probe.{operation}', 'params': params})
+
+        host = connect(root, scope='host')
+        own = connect(homes[1][1])
+        direct = await call(own, n=7)
+        routed = {'profile': 'beta', 'n': 7}
+        with owner_scope(host.authority):
+            shared = await host.dispatch({'id': 1, 'method': 'plugin.payload-probe.echo', 'params': routed})
+        assert shared == direct
+        assert direct['result'] == {'payload': {'n': 7}, 'session_id': None, 'marker': 'beta'}
+        assert routed == {'profile': 'beta', 'n': 7}
+        assert (await call(host, profile='default', n=8))['result'] == {
+            'payload': {'n': 8}, 'session_id': None, 'marker': 'default'}
+
+        created = await host.dispatch({'id': 2, 'method': 'session.create', 'params': {
+            'profile': 'beta', 'request_id': 'plugin-payload', 'source': 'cli', 'cwd': str(tmp_path),
+            'model': 'fixture', 'toolsets': []}})
+        assert 'result' in created, created
+        sid = created['result']['session_id']
+        session = await call(host, profile='beta', session_id=sid, n=9)
+        assert session['result'] == {'payload': {'session_id': sid, 'n': 9}, 'session_id': sid, 'marker': 'beta'}
+        invalid = await call(host, profile='beta', n=1, unexpected=True)
+        assert invalid['result'] == {'error': 'unexpected_fields', 'fields': ['unexpected']}
+        malformed = await call(own, profile=42, n=1)
+        assert malformed['result'] == {'error': 'unexpected_fields', 'fields': ['profile']}
+
+        before = (await call(host, 'calls', profile='beta'))['result']
+        bound = connect(root)
+        assert (await call(bound, profile='beta', n=1))['error']['message'] == 'profile_mismatch'
+        assert (await call(host, profile='missing', n=1))['error']['message'] == 'profile_mismatch'
+        reader = connect(root, scope='host', read_only=True)
+        assert (await call(reader, profile='beta', n=1))['error']['message'] == 'permission_denied'
+        assert (await call(reader, profile='beta', session_id=sid, n=1))['error']['message'] == 'permission_denied'
+        assert (await call(host, 'calls', profile='beta'))['result'] == before
+    finally:
+        for connection in connections:
+            with owner_scope(connection.authority):
+                await connection.close()
+        for authority in list(getattr(runner, 'session_authorities', []) or []):
+            close_stores_under(authority.persistence.scope.profile_dir)
+        for _, home in homes:
+            shutdown_plugin_host_for_home(home)
+            process_ownership.release(Path(home))
 
 
 @pytest.mark.asyncio
