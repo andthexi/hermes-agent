@@ -59,7 +59,8 @@ async def test_profile_bound_ticket_never_reaches_a_sibling_authority(tmp_path, 
 
         alpha, root_ticket = connect(alpha_id), connect(str(root.resolve()))
         for connection in (alpha, root_ticket):
-            for method, params in (('session.list', {}), ('session.resume', {'session_id': 'beta-private'}),
+            for method, params in (('runtime.describe', {}), ('session.list', {}),
+                                   ('session.resume', {'session_id': 'beta-private'}),
                                    ('prompt.submit', {'session_id': 'beta-private', 'submission_id': 'x', 'text': 't'}),
                                    ('session.interrupt', {'session_id': 'beta-private'}),
                                    ('session.mutate', {'session_id': 'beta-private'}), ('session.create', {})):
@@ -69,11 +70,21 @@ async def test_profile_bound_ticket_never_reaches_a_sibling_authority(tmp_path, 
             assert (await call(connection, 'session.list', profile='gamma'))['error']['message'] == 'profile_mismatch'
         assert 'result' in await call(alpha, 'session.list')
         assert 'result' in await call(alpha, 'session.list', profile='alpha')  # own-profile selector
+        described = await call(alpha, 'runtime.describe', profile='alpha')
+        assert described.get('result', {}).get('profile_id') == alpha_id, described
         assert (await call(alpha, 'session.list', profile='default'))['error']['message'] == 'profile_mismatch'
         # The Desktop's shared-primary socket asks for a host-scoped grant and keeps its sibling route.
         host = connect(str(root.resolve()), scope='host')
         listed = await call(host, 'session.list', profile='beta')
         assert [row['session_id'] for row in listed['result']['sessions']] == ['beta-private'], listed
+        for profile, profile_id in (('default', str(root.resolve())), ('beta', beta_id)):
+            described = await call(host, 'runtime.describe', profile=profile)
+            assert described.get('result', {}).get('profile_id') == profile_id, described
+            assert 'plugin-rpc-v1' in described['result']['capabilities']
+            invalid = await call(host, 'runtime.describe', profile=profile, unexpected=True)
+            assert invalid['error']['message'] == 'invalid_params', invalid
+            assert invalid['error']['data']['fields'] == ['unexpected'], invalid
+        assert (await call(host, 'runtime.describe', profile='gamma'))['error']['message'] == 'profile_mismatch'
         assert (await call(host, 'session.list', profile='gamma'))['error']['message'] == 'profile_mismatch'
         with pytest.raises(PermissionError):
             store.mint(profile_id=alpha_id, subject='uid:1', purpose='native-http', scope='host')

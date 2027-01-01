@@ -9,19 +9,25 @@ import pytest
 
 from gateway.session_controls import AuthorityConnection
 from tests.gateway.test_local_source_labels import _authority
+from tests.gateway.test_session_authorities_multiplex import _reserve_homes
 from persistence_assembly import close_stores_under
 
 
 @pytest.mark.asyncio
-async def test_runtime_describe_carries_the_profiles_resolved_skin(tmp_path, monkeypatch):
-    authority, _store = await _authority(tmp_path, monkeypatch)
+@pytest.mark.parametrize('explicit_profile', [False, True])
+async def test_runtime_describe_carries_the_profiles_resolved_skin(tmp_path, monkeypatch, explicit_profile):
+    root, _homes = _reserve_homes(tmp_path, monkeypatch, names=())
+    authority, _store = await _authority(root, monkeypatch)
     home = Path(authority.profile_id)
     (home / 'config.yaml').write_text('display:\n  skin: ares\n')
     monkeypatch.setenv('HERMES_HOME', str(home))
     conn = AuthorityConnection(authority, SimpleNamespace(write=lambda frame: None), {'user_id': 'owner'})
     try:
-        described = await conn.dispatch({'id': 0, 'method': 'runtime.describe', 'params': {}})
+        params = {'profile': 'default'} if explicit_profile else {}
+        described = await conn.dispatch({'id': 0, 'method': 'runtime.describe', 'params': params})
         assert 'result' in described, described
+        assert described['result']['profile_id'] == str(home)
+        assert 'plugin-rpc-v1' in described['result']['capabilities']
         skin = described['result']['skin']
         assert skin['name'] == 'ares'
         assert skin['colors'] and skin['branding']
