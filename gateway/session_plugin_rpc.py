@@ -45,10 +45,15 @@ async def call_plugin_rpc(connection, ref, method, handler, params):
         require_serving(connection.authority)
         if 'session:control' not in connection.actor.capabilities:
             raise AuthorityRefusal('permission_denied')
+    payload = dict(params)
+    # Dispatch already resolved this selector and authorized its authority. A shared socket's
+    # routing hint must not become an extra argument to a plugin's application-level schema.
+    if isinstance(payload.get('profile'), str) and payload['profile']:
+        del payload['profile']
     try:
         # Resolved in the worker: an ``async def`` handler's body must not run on the gateway loop.
         result = await _off_loop(connection, lambda: resolve_plugin_command_result(
-            handler(dict(params), session_id=ref.session_id or None)))
+            handler(payload, session_id=ref.session_id or None)))
         return json.loads(json.dumps(result, allow_nan=False))  # NaN/Infinity: not JSON, an error
     except Exception as exc:  # the call's only answer: a plugin failure is the client's error, not a crash
         logger.warning('plugin RPC %s failed', method, exc_info=True)
