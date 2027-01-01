@@ -118,6 +118,11 @@ def test_admit_plugin_set_change_omitting_expected_config_races_cleanly_on_peer_
     [
         ("plugins:\n  enabled: [old]\n", None),
         ("_config_version: 50\nplugins:\n  enabled: [old]\n", 50),
+        pytest.param(
+            "_config_version: 50\nplugins:\n  enabled: [plain]\n  disabled: [old]\n",
+            50,
+            id="already_current_selection",
+        ),
     ],
 )
 def test_admit_plugin_set_change_preserves_existing_config_version(
